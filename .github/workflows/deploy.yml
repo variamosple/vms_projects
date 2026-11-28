@@ -12,7 +12,7 @@ on:
 
 jobs:
   deploy:
-    uses: variamosple/.github/.github/workflows/deploy.yml@v1
+    uses: variamosple/.github/.github/workflows/deploy.yml@v2
     with:
       image: vms_projects
       service: vms_projects
