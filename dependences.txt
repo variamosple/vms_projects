@@ -4,10 +4,9 @@ asyncpg
 psycopg2-binary
 python-multipart
 passlib
-python-jose[cryptography]
 fastapi
 uvicorn
 httpx[http2]
 docker
 pytest
-variamos-security==0.0.4
+variamos-security==0.2.0
