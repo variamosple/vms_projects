@@ -179,9 +179,13 @@ class ProjectDao:
         """
         incoming_ids = [model["id"] for model in models]
 
+        # A model deleted by the administration is not sent to the editor
+        # (get_by_id): it is never in the request, and must stay in the
+        # database so that it can be restored.
         self.db.query(Model).filter(
             Model.project_id == project_id,
             Model.id.not_in(incoming_ids),
+            Model.is_deleted.is_(False),
         ).delete(synchronize_session=False)
 
         existing = {
@@ -204,7 +208,28 @@ class ProjectDao:
 
         self._save_models(project_id, new_models)
 
-    def get_by_id(self, user_id: str, project_id: str):
+    def _is_member(self, project, user_id: str) -> bool:
+        if project.owner_id == user_id:
+            return True
+        return self.db.query(user_project_association).filter(
+            and_(
+                user_project_association.c.project_id == project.id,
+                user_project_association.c.user_id == user_id,
+            )
+        ).first() is not None
+
+    @staticmethod
+    def _visible_models(models, can_see_private: bool):
+        """The models a reader may receive: never a deleted one, and a
+        private one only for a member of the project or an administrator."""
+        return [
+            model for model in models
+            if not model.is_deleted and (model.is_public or can_see_private)
+        ]
+
+    def get_by_id(self, user_id: str, project_id: str, is_admin: bool = False):
+        """A project for its owner, a member or an administrator. A template
+        project is open to every signed-in user, without its private models."""
         project = (
             self.db.query(Project)
             .options(
@@ -218,7 +243,12 @@ class ProjectDao:
             self.db.close()
             raise HTTPException(status_code=404, detail="Project not found")
 
-        models = list(project.models)
+        is_member = self._is_member(project, user_id)
+        if not (is_member or is_admin or project.template):
+            self.db.close()
+            raise HTTPException(status_code=403, detail="Access denied to this project")
+
+        models = self._visible_models(project.models, is_member or is_admin)
         for model in models:
             _ = list(model.configurations)
 
@@ -241,14 +271,14 @@ class ProjectDao:
 
         all_configurations = []
 
-        for model in project.models:
+        for model in models:
             all_configurations.extend(model.configurations)
 
         project_data = {
             "id": project.id,
             "name": project.name,
             "owner_id": project.owner_id,
-            "project": self._rebuild_project(project.project, project.models),
+            "project": self._rebuild_project(project.project, models),
             "template": project.template,
             "description": project.description,
             "source": project.source,
@@ -259,8 +289,6 @@ class ProjectDao:
             "role": role,
             "collaborators": collaborators,
         }
-        print("Project data retrieved:", project_data)  # Debugging line
-
         try:
             self.db.close()
         except Exception:
