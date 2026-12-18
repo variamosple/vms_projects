@@ -908,12 +908,16 @@ async def obtener_rol_usuario(request: Request, project_id: str):
     user_id = request.state.user.id
     return project_DAO.get_user_role(project_id, user_id)
 
-@app.get("/findUser")
+@app.get("/findUser", dependencies=[Depends(is_authenticated)])
 async def buscar_usuario_email(user_mail: str, db: Session = Depends(get_db)):
-    return user_DAO.get_by_email(user_mail)
+    # The identifier and the name only: the caller already knows the address
+    user = user_DAO.get_by_email(user_mail)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"id": user.id, "name": user.name}
 
 
-@app.get("/permissionProject")
+@app.get("/permissionProject", dependencies=[Depends(is_authenticated)])
 async def obtener_permisos(project_id: str, db: Session = Depends(get_db)):
     return None
 
