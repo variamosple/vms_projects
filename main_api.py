@@ -863,10 +863,15 @@ async def obtener_modelos(request: Request):
 async def obtener_modelos_template():
     return project_DAO.get_template_projects()
 
+# The permission of the project list of the administration
+ADMIN_PROJECTS_PERMISSION = "admin::projects::query"
+
+
 @app.get("/getProject", dependencies=[Depends(is_authenticated)])
 async def obtener_modelo(request: Request, project_id: str):
-    user_id = request.state.user.id
-    return project_DAO.get_by_id(user_id, project_id)
+    user = request.state.user
+    is_admin = ADMIN_PROJECTS_PERMISSION in (user.permissions or [])
+    return project_DAO.get_by_id(user.id, project_id, is_admin)
 
 
 @app.post("/shareProject", dependencies=[Depends(is_authenticated)])
