@@ -4,3 +4,5 @@ variamos_*
 
 **/__pycache__/
 
+# Not read by the service any more; never commit it
+credentials.json
