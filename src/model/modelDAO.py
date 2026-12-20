@@ -222,11 +222,14 @@ class ProjectDao:
         ).first() is not None
 
     def _require_member(self, project_id: str, user_id: str, owner_only: bool = False):
-        """The project a request may change: 404 when it does not exist, 403
-        when the user is not its owner or a member (the owner only when
-        owner_only is set). The session is closed before an error."""
+        """The project a request may change: 404 when it does not exist or
+        was deleted by the administration, 403 when the user is not its owner
+        or a member (the owner only when owner_only is set). The session is
+        closed before an error."""
         project = self.db.query(Project).filter(Project.id == project_id).first()
-        if not project:
+        # A project deleted by the administration is not found, as when it is
+        # opened: an editor still open on it can no longer save it.
+        if not project or project.is_deleted:
             self.db.close()
             raise HTTPException(status_code=404, detail="Project not found")
         allowed = (
@@ -588,11 +591,34 @@ class ProjectDao:
         self.db.close()
         return JSONResponse(content=content, status_code=200)
     
-    def share_project(self, project_id: str, to_username_id: str, role: str):
-        user = self.db.query(User).filter(User.id == to_username_id).first()
+    def _require_collaborator(self, project, collaborator_id: str):
+        """A member other than the owner, whose role the owner may change or
+        whom the owner may remove: 400 for the owner, 404 for an account that
+        is not a member."""
+        if collaborator_id == project.owner_id:
+            self.db.close()
+            raise HTTPException(status_code=400, detail="The owner of the project cannot be removed or given another role")
+        member = self.db.query(user_project_association).filter(
+            and_(
+                user_project_association.c.user_id == collaborator_id,
+                user_project_association.c.project_id == project.id
+            )
+        ).first()
+        if not member:
+            self.db.close()
+            raise HTTPException(status_code=404, detail="Collaborator not found in the project")
+
+    def share_project(self, project_id: str, owner_id: str, user_email: str, role: str):
+        """Only the owner shares a project, before the account is looked up:
+        a non-owner learns nothing about the address it sends."""
+        self._require_member(project_id, owner_id, owner_only=True)
+        user = self.db.query(User).filter(User.email == user_email).first()
         if not user:
             self.db.close()
-            raise Exception("El usuario no existe")
+            raise HTTPException(status_code=404, detail="User not found")
+        if user.id == owner_id:
+            self.db.close()
+            raise HTTPException(status_code=400, detail="The owner of the project cannot be removed or given another role")
         # Verificar ya está compartido con el usuario
         assoc_exists = self.db.execute(select(user_project_association)
                                        .where(and_(user_project_association.c.user_id == user.id,
@@ -647,24 +673,9 @@ class ProjectDao:
         return {"data": {"users": users_list}}
 
     def delete_collaborator(self, project_id: str, user_id: str, collaborator_id: str):
-        project = self.db.query(Project).filter(Project.id == project_id).first()
-        if not project:
-            self.db.close()
-            raise Exception("El proyecto no existe")
-        if project.owner_id != user_id:
-            self.db.close()
-            raise Exception("El usuario no es el propietario del proyecto")
-        
-        assoc_exists = self.db.query(user_project_association).filter(
-            and_(
-                user_project_association.c.user_id == collaborator_id,
-                user_project_association.c.project_id == project_id
-            )
-        ).first()
-        if not assoc_exists:
-            self.db.close()
-            raise Exception("El colaborador no existe en el proyecto")
-        
+        project = self._require_member(project_id, user_id, owner_only=True)
+        self._require_collaborator(project, collaborator_id)
+
         self.db.execute(user_project_association.delete().where(
             and_(
                 user_project_association.c.user_id == collaborator_id,
@@ -677,24 +688,9 @@ class ProjectDao:
                             status_code=200)
 
     def change_user_role(self, project_id: str, user_id: str, collaborator_id: str, role: str):
-        project = self.db.query(Project).filter(Project.id == project_id).first()
-        if not project:
-            self.db.close()
-            raise Exception("El proyecto no existe")
-        if project.owner_id != user_id:
-            self.db.close()
-            raise Exception("El usuario no es el propietario del proyecto")
-        
-        assoc_exists = self.db.query(user_project_association).filter(
-            and_(
-                user_project_association.c.user_id == collaborator_id,
-                user_project_association.c.project_id == project_id
-            )
-        ).first()
-        if not assoc_exists:
-            self.db.close()
-            raise Exception("El colaborador no existe en el proyecto")
-        
+        project = self._require_member(project_id, user_id, owner_only=True)
+        self._require_collaborator(project, collaborator_id)
+
         self.db.execute(user_project_association.update().where(
             and_(
                 user_project_association.c.user_id == collaborator_id,

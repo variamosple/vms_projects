@@ -58,11 +58,11 @@ This document outlines the available endpoints and their usage for the project's
 ### Share Project
 - **Endpoint**: `/shareProject`
 - **Method**: POST
-- **Description**: Shares a project with another user.
+- **Description**: Shares a project with another user, or changes the role of a member. Only the owner of the project may share it; the same rule holds for `/removeCollaborator` and `/changeUserRole`. The owner cannot be removed or given another role.
 - **Headers**: `Authorization: Bearer <token>`
-- **Request Body**: `{"user_id": "uuid", "project_id": "uuid"}`
-- **Response**: `{"message": "Project shared successfully"}`
-- **Errors**: 404 (User or project not found), 500 (Internal server error)
+- **Request Body**: `{"user_email": "string", "project_id": "uuid", "user_role": "editor" | "viewer"}`
+- **Response**: `{"message": "Project shared successfully", "data": {...}}`
+- **Errors**: 400 (the owner's own address), 403 (not the owner of the project), 404 (User or project not found, or project deleted by the administration), 422 (another role)
 
 ### Update Project Name
 - **Endpoint**: `/updateProjectName`

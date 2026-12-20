@@ -53,10 +53,14 @@ for noisy in ("httpx", "httpcore", "hpack", "h2"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 logger.setLevel(logging.INFO)
 
+# The roles the owner gives: "owner" stays with the account that created
+# the project (project.owner_id).
+CollaboratorRole = Literal["editor", "viewer"]
+
 class ShareProjectInput(BaseModel):
     user_email: str
     project_id: str
-    user_role: str
+    user_role: CollaboratorRole
 
 class ConfigurationInput(BaseModel):
     project_json: dict
@@ -75,7 +79,7 @@ class ChangeCollaboratorInput(BaseModel):
 class ChangeUserRoleInput(BaseModel):
     project_id: str
     collaborator_id: str
-    role: str
+    role: CollaboratorRole
 
 
 _openrouter_keys: List[str] = []
@@ -875,13 +879,10 @@ async def obtener_modelo(request: Request, project_id: str):
 
 
 @app.post("/shareProject", dependencies=[Depends(is_authenticated)])
-async def compartir_modelo(data: ShareProjectInput):
-
-    user = user_DAO.get_by_email(data.user_email)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    return project_DAO.share_project(data.project_id, user.id, data.user_role)
+async def compartir_modelo(request: Request, data: ShareProjectInput):
+    return project_DAO.share_project(
+        data.project_id, request.state.user.id, data.user_email, data.user_role
+    )
 
 @app.get("/usersProject", dependencies=[Depends(is_authenticated)])
 async def obtener_usuarios_proyecto(request: Request, project_id: str):
