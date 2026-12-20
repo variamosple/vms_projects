@@ -218,6 +218,23 @@ class ProjectDao:
             )
         ).first() is not None
 
+    def _require_member(self, project_id: str, user_id: str, owner_only: bool = False):
+        """The project a request may change: 404 when it does not exist, 403
+        when the user is not its owner or a member (the owner only when
+        owner_only is set). The session is closed before an error."""
+        project = self.db.query(Project).filter(Project.id == project_id).first()
+        if not project:
+            self.db.close()
+            raise HTTPException(status_code=404, detail="Project not found")
+        allowed = (
+            project.owner_id == user_id if owner_only
+            else self._is_member(project, user_id)
+        )
+        if not allowed:
+            self.db.close()
+            raise HTTPException(status_code=403, detail="Access denied to this project")
+        return project
+
     @staticmethod
     def _visible_models(models, can_see_private: bool):
         """The models a reader may receive: never a deleted one, and a
@@ -437,6 +454,7 @@ class ProjectDao:
             raise Exception("El usuario no existe")
 
         project_id = project_dict.get("id")
+        self._require_member(project_id, user_id)
 
         # Only the fields sent by the client are written: a missing key keeps
         # the stored value instead of becoming NULL.
@@ -466,16 +484,16 @@ class ProjectDao:
         self.db.close()
         return JSONResponse(content=content, status_code=200)
 
-    def update_project_name(self, project_dict: dict):
-        id=project_dict.get("id")
-        project=Project(id=id, name=project_dict.get("name"), project=project_dict.get("project"), template=project_dict.get("template"))
-        self.db.query(Project).filter(Project.id == project.id).update({"name": project.name})
+    def update_project_name(self, project_dict: dict, user_id: str):
+        project = self._require_member(project_dict.get("id"), user_id)
+        project.name = project_dict.get("name")
         self.db.commit()
         self.db.close()
         content = {"transactionId": "1", "message": "Project name updated successfully"}
         return JSONResponse(content=content, status_code=200)
 
-    def add_configuration(self, project_id: str, project_json: dict, id_feature_model, config_name: str):
+    def add_configuration(self, project_id: str, project_json: dict, id_feature_model, config_name: str, user_id: str):
+        self._require_member(project_id, user_id)
         project = (
             self.db.query(Project)
             .options(
@@ -546,12 +564,11 @@ class ProjectDao:
         self.db.close()
         return JSONResponse(content=content, status_code=200)
     
-    def delete_project(self, project_dict: dict):
+    def delete_project(self, project_dict: dict, user_id: str):
         project_id = project_dict.get("id")
-        project = self.db.query(Project).filter(Project.id == project_id).first()
-        if not project:
-            self.db.close()
-            raise Exception("Project not found")
+        # Deleting is for the owner only: the editor offers it on the owned
+        # projects alone.
+        project = self._require_member(project_id, user_id, owner_only=True)
         self.db.execute(
             user_project_association.delete().where(
                 user_project_association.c.project_id == project_id

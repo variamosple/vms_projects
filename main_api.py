@@ -922,17 +922,17 @@ async def obtener_permisos(project_id: str, db: Session = Depends(get_db)):
     return None
 
 @app.put("/updateProjectName", dependencies=[Depends(is_authenticated)])
-async def update_project_name_endpoint(project_dict: dict):
-    return project_DAO.update_project_name(project_dict)
+async def update_project_name_endpoint(request: Request, project_dict: dict):
+    return project_DAO.update_project_name(project_dict, request.state.user.id)
 
 @app.delete("/deleteProject", dependencies=[Depends(is_authenticated)])
-async def delete_project_endpoint(project_dict: dict):
-    return project_DAO.delete_project(project_dict)
+async def delete_project_endpoint(request: Request, project_dict: dict):
+    return project_DAO.delete_project(project_dict, request.state.user.id)
 
 @app.post("/addConfiguration", dependencies=[Depends(is_authenticated)])
-def add_configuration(project_id: str, config_input: ConfigurationInput):
+def add_configuration(request: Request, project_id: str, config_input: ConfigurationInput):
     try:
-        return project_DAO.add_configuration(project_id, config_input.project_json, config_input.id_feature_model, config_input.config_name)
+        return project_DAO.add_configuration(project_id, config_input.project_json, config_input.id_feature_model, config_input.config_name, request.state.user.id)
     except HTTPException as e:
         raise e
     except Exception as e:
