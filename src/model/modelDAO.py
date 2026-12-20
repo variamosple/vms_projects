@@ -221,21 +221,39 @@ class ProjectDao:
             )
         ).first() is not None
 
-    def _require_member(self, project_id: str, user_id: str, owner_only: bool = False):
+    # The roles of user_project that may change a project. A viewer, and a
+    # member without a role (NULL or empty), only open it.
+    WRITER_ROLES = ("owner", "editor")
+
+    def _is_writer(self, project, user_id: str) -> bool:
+        if project.owner_id == user_id:
+            return True
+        return self.db.query(user_project_association).filter(
+            and_(
+                user_project_association.c.project_id == project.id,
+                user_project_association.c.user_id == user_id,
+                user_project_association.c.role.in_(self.WRITER_ROLES),
+            )
+        ).first() is not None
+
+    def _require_member(self, project_id: str, user_id: str, owner_only: bool = False,
+                        writer: bool = False):
         """The project a request may change: 404 when it does not exist or
         was deleted by the administration, 403 when the user is not its owner
-        or a member (the owner only when owner_only is set). The session is
-        closed before an error."""
+        or a member (the owner only when owner_only is set, the owner or an
+        editor when writer is set). The session is closed before an error."""
         project = self.db.query(Project).filter(Project.id == project_id).first()
         # A project deleted by the administration is not found, as when it is
         # opened: an editor still open on it can no longer save it.
         if not project or project.is_deleted:
             self.db.close()
             raise HTTPException(status_code=404, detail="Project not found")
-        allowed = (
-            project.owner_id == user_id if owner_only
-            else self._is_member(project, user_id)
-        )
+        if owner_only:
+            allowed = project.owner_id == user_id
+        elif writer:
+            allowed = self._is_writer(project, user_id)
+        else:
+            allowed = self._is_member(project, user_id)
         if not allowed:
             self.db.close()
             raise HTTPException(status_code=403, detail="Access denied to this project")
@@ -465,7 +483,7 @@ class ProjectDao:
             raise Exception("El usuario no existe")
 
         project_id = project_dict.get("id")
-        self._require_member(project_id, user_id)
+        self._require_member(project_id, user_id, writer=True)
 
         # Only the fields sent by the client are written: a missing key keeps
         # the stored value instead of becoming NULL.
@@ -496,7 +514,7 @@ class ProjectDao:
         return JSONResponse(content=content, status_code=200)
 
     def update_project_name(self, project_dict: dict, user_id: str):
-        project = self._require_member(project_dict.get("id"), user_id)
+        project = self._require_member(project_dict.get("id"), user_id, writer=True)
         project.name = project_dict.get("name")
         self.db.commit()
         self.db.close()
@@ -504,7 +522,7 @@ class ProjectDao:
         return JSONResponse(content=content, status_code=200)
 
     def add_configuration(self, project_id: str, project_json: dict, id_feature_model, config_name: str, user_id: str):
-        self._require_member(project_id, user_id)
+        self._require_member(project_id, user_id, writer=True)
         project = (
             self.db.query(Project)
             .options(
