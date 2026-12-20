@@ -241,8 +241,8 @@ def test_any_account_creates_a_new_project(client, db):
         assert created.owner_id == OTHER_ID
 
 
-@pytest.mark.parametrize("user_id", [USER_ID, MEMBER_ID, VIEWER_ID])
-def test_the_owner_and_the_members_save_and_rename(client, db, project, user_id):
+@pytest.mark.parametrize("user_id", [USER_ID, MEMBER_ID])
+def test_the_owner_and_an_editor_save_and_rename(client, db, project, user_id):
     edited = dict(project.public, name="Public edited")
 
     assert save(client, user_id, save_request(project.id, edited, project.private)).status_code == 200

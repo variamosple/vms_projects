@@ -32,7 +32,7 @@ This document outlines the available endpoints and their usage for the project's
 ### Save Project
 - **Endpoint**: `/saveProject`
 - **Method**: POST
-- **Description**: Saves or updates a project in the database.
+- **Description**: Saves or updates a project in the database. A new project (`id: null`) may be created by any signed-in user; an existing one is updated by its owner or an `editor` only (403 for a `viewer` or a member without a role). The same rule holds for `/updateProjectName` and `/addConfiguration`.
 - **Headers**: `Authorization: Bearer <token>`
 - **Request Body**: `{"project_dict": {}, "template": boolean}`
 - **Response**: 200 (Project saved successfully)
