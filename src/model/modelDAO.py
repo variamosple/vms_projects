@@ -25,7 +25,10 @@ class UserDao:
         project_roles = [{"project_id": row.project_id, "role": row.role} for row in result]
         project_ids = [row["project_id"] for row in project_roles]
     
-        projects = self.db.query(Project).filter(Project.id.in_(project_ids)).all()
+        # A project deleted by the administration is no longer listed
+        projects = self.db.query(Project).filter(
+            Project.id.in_(project_ids), Project.is_deleted.isnot(True)
+        ).all()
     
         records = []
         for project in projects:
@@ -246,7 +249,8 @@ class ProjectDao:
 
     def get_by_id(self, user_id: str, project_id: str, is_admin: bool = False):
         """A project for its owner, a member or an administrator. A template
-        project is open to every signed-in user, without its private models."""
+        project is open to every signed-in user, without its private models.
+        A deleted project is not found."""
         project = (
             self.db.query(Project)
             .options(
@@ -256,7 +260,9 @@ class ProjectDao:
             .first()
         )
 
-        if not project:
+        # A project deleted by the administration opens for nobody: it is
+        # restored from the administration, not from the editor.
+        if not project or project.is_deleted:
             self.db.close()
             raise HTTPException(status_code=404, detail="Project not found")
 
@@ -395,7 +401,9 @@ class ProjectDao:
         return {"transactionId": "1", "message": "Configurations retrieved successfully", "data": model_configs}
 
     def get_template_projects(self):
-        projects = self.db.query(Project).filter(Project.template == True).all()
+        projects = self.db.query(Project).filter(
+            Project.template == True, Project.is_deleted.isnot(True)
+        ).all()
         self.db.close()
         records = []
         for project in projects:
