@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 import resource
@@ -16,6 +17,8 @@ from src.model.health import (
 
 _SERVICE_START_TIME = time.time()
 
+logger = logging.getLogger(__name__)
+
 class HealthService:
     def __init__(self, service_name: str = "vms_projects", version: Optional[str] = None):
         self.service_name = service_name
@@ -29,10 +32,13 @@ class HealthService:
             return DependencyCheck(status="UP", latencyMs=latency_ms)
         except Exception as exc:
             latency_ms = round((time.time() - start_time) * 1000, 2)
+            # /health is public: the error text (host, port, user) stays in
+            # the log (PRJ-51).
+            logger.warning("Health check: database unavailable: %s", exc)
             return DependencyCheck(
                 status="DOWN",
                 latencyMs=latency_ms,
-                message=str(exc),
+                message="Database unavailable",
             )
 
     def get_memory_info(self) -> SystemMemoryInfo:
