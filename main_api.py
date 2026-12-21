@@ -872,12 +872,16 @@ async def obtener_modelos_template(db: Session = Depends(get_db)):
 ADMIN_PROJECTS_PERMISSION = "admin::projects::query"
 
 
+def is_admin(user) -> bool:
+    """Reads every project, as the project list of the administration."""
+    return ADMIN_PROJECTS_PERMISSION in (user.permissions or [])
+
+
 @app.get("/getProject", dependencies=[Depends(is_authenticated)])
 async def obtener_modelo(request: Request, project_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     user = request.state.user
-    is_admin = ADMIN_PROJECTS_PERMISSION in (user.permissions or [])
-    return project_DAO.get_by_id(user.id, project_id, is_admin)
+    return project_DAO.get_by_id(user.id, project_id, is_admin(user))
 
 
 @app.post("/shareProject", dependencies=[Depends(is_authenticated)])
@@ -952,10 +956,10 @@ def add_configuration(request: Request, project_id: str, config_input: Configura
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.delete("/deleteConfiguration", dependencies=[Depends(is_authenticated)])
-def delete_configuration(project_id: str, model_id : str, configuration_id: str, db: Session = Depends(get_db)):
+def delete_configuration(request: Request, project_id: str, model_id : str, configuration_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     try:
-        return project_DAO.delete_configuration_from_project(project_id, model_id, configuration_id)
+        return project_DAO.delete_configuration_from_project(project_id, model_id, configuration_id, request.state.user.id)
     except HTTPException as e:
         raise e
     except Exception as e:
@@ -967,19 +971,22 @@ def get_configuration(project_id: str, configuration_id: str, db: Session = Depe
     return project_DAO.get_configuration(project_id, configuration_id)
 
 @app.get("/getAllConfigurations", dependencies=[Depends(is_authenticated)])
-def get_model_configurations(project_id: str, model_id: str, db: Session = Depends(get_db)):
+def get_model_configurations(request: Request, project_id: str, model_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
-    return project_DAO.get_model_configurations(project_id, model_id)
+    user = request.state.user
+    return project_DAO.get_model_configurations(project_id, model_id, user.id, is_admin(user))
 
 @app.post("/applyConfiguration2", dependencies=[Depends(is_authenticated)])
-def apply_configuration2(project_id : str, model_id : str, configuration_id: str, db: Session = Depends(get_db)):
+def apply_configuration2(request: Request, project_id : str, model_id : str, configuration_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
-    return project_DAO.apply_configuration(project_id, model_id, configuration_id)
+    user = request.state.user
+    return project_DAO.apply_configuration(project_id, model_id, configuration_id, user.id, is_admin(user))
 
 @app.post("/applyConfiguration", dependencies=[Depends(is_authenticated)])
-def apply_configuration(project_id : str, config_input: ConfigurationInput2, db: Session = Depends(get_db)):
+def apply_configuration(request: Request, project_id : str, config_input: ConfigurationInput2, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
-    return project_DAO.apply_configuration(project_id, config_input.id_feature_model, config_input.id)
+    user = request.state.user
+    return project_DAO.apply_configuration(project_id, config_input.id_feature_model, config_input.id, user.id, is_admin(user))
 
 @app.post("/projectHistory", dependencies=[Depends(is_authenticated)])
 async def register_history_event(request: Request, history_data: dict, db: Session = Depends(get_db)):
@@ -1000,29 +1007,30 @@ async def create_annotation(request: Request,annotation_data: dict,db: Session =
     return project_DAO.create_annotation(annotation_data, user_id)
 
 @app.get("/projectAnnotation", dependencies=[Depends(is_authenticated)])
-async def get_annotations(model_id: str, db: Session = Depends(get_db)):
+async def get_annotations(request: Request, model_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
-    return project_DAO.get_annotations(model_id)
+    user = request.state.user
+    return project_DAO.get_annotations(model_id, user.id, is_admin(user))
 
 @app.delete("/projectAnnotation", dependencies=[Depends(is_authenticated)])
-async def delete_annotation(annotation_id: str, db: Session = Depends(get_db)):
+async def delete_annotation(request: Request, annotation_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
-    return project_DAO.delete_annotation(annotation_id)
+    return project_DAO.delete_annotation(annotation_id, request.state.user.id)
 
 @app.put("/projectAnnotation/resolve", dependencies=[Depends(is_authenticated)])
-async def resolve_annotation(annotation_id: str, db: Session = Depends(get_db)):
+async def resolve_annotation(request: Request, annotation_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
-    return project_DAO.resolve_annotation(annotation_id)
+    return project_DAO.resolve_annotation(annotation_id, request.state.user.id)
 
 @app.put("/projectAnnotation/unresolve", dependencies=[Depends(is_authenticated)])
-async def unresolve_annotation(annotation_id: str, db: Session = Depends(get_db)):
+async def unresolve_annotation(request: Request, annotation_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
-    return project_DAO.unresolve_annotation(annotation_id)
+    return project_DAO.unresolve_annotation(annotation_id, request.state.user.id)
 
 @app.put("/projectAnnotation", dependencies=[Depends(is_authenticated)])
-async def update_annotation(annotation_id: str, annotation_data: dict, db: Session = Depends(get_db)):
+async def update_annotation(request: Request, annotation_id: str, annotation_data: dict, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
-    return project_DAO.update_annotation(annotation_id, annotation_data)
+    return project_DAO.update_annotation(annotation_id, annotation_data, request.state.user.id)
 
 @app.post("/projectConflict", dependencies=[Depends(is_authenticated)])
 async def create_conflict(request: Request, conflict_data: dict, db: Session = Depends(get_db)):

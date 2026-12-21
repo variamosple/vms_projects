@@ -94,20 +94,20 @@ This document outlines the available endpoints and their usage for the project's
 ### Delete Configuration
 - **Endpoint**: `/deleteConfiguration`
 - **Method**: DELETE
-- **Description**: Deletes a configuration from a project.
+- **Description**: Deletes a configuration from a project. For the owner of the project or an `editor` only.
 - **Headers**: `Authorization: Bearer <token>`
 - **Request Body**: `{"project_id": "uuid", "model_id": "uuid", "configuration_id": "uuid"}`
 - **Response**: `{"transactionId": "1", "message": "Configuration deleted successfully"}`
-- **Errors**: 404 (Configuration or project not found), 500 (Internal server error)
+- **Errors**: 403 (not the owner or an editor), 404 (Configuration or project not found), 500 (Internal server error)
 
 ### Get Configuration
 - **Endpoint**: `/getAllConfigurations`
 - **Method**: GET
-- **Description**: Retrieves a specific configuration by ID from a project.
+- **Description**: Retrieves the configurations of a model, for whoever may open the project (see below).
 - **Query Parameters**: `project_id`: `uuid`,`model_id`: `uuid`
 - **Headers**: `Authorization: Bearer <token>`
 - **Response**: `{"transactionId": "1", "message": "Configuration retrieved successfully", "data": {}}`
-- **Errors**: 404 (Configuration or project not found), 500 (Internal server error)
+- **Errors**: 403 (cannot open the project), 404 (Model or project not found), 500 (Internal server error)
 
 ### Get Configuration
 - **Endpoint**: `/getConfiguration`
@@ -121,8 +121,15 @@ This document outlines the available endpoints and their usage for the project's
 ### Apply Configuration
 - **Endpoint**: `/applyConfiguration`
 - **Method**: POST
-- **Description**: Applies a specified configuration to a project.
+- **Description**: Applies a specified configuration to a project and returns the result; nothing is written. For whoever may open the project (see below).
 - **Headers**: `Authorization: Bearer <token>`
 - **Request Body**: `{"project_id": "uuid", "configuration_id": "uuid"}`
 - **Response**: `{"transactionId": "1", "message": "Configuration applied successfully", "data": {}}`
-- **Errors**: 404 (Configuration or project not found), 500 (Internal server error)
+- **Errors**: 403 (cannot open the project), 404 (Configuration or project not found), 500 (Internal server error)
+
+### Who may read and change a project
+- **Open** a project (`/getProject`), read its configurations and its annotations: its owner, a member, a holder of `admin::projects::query`, or anyone for a template project (without its private models).
+- **Read** its history, its conflicts and its members (`/usersProject`): its owner or a member (403 otherwise).
+- **Change** it (save, rename, configurations, history, annotations, conflicts and votes): its owner or an `editor`. A `viewer`, or a member without a role, only reads (403).
+- **Share** it, remove a member or change a role: its owner only. **Delete** it: its owner only.
+- A project deleted by the administration is not found (404) by every route.
