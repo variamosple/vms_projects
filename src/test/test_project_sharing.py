@@ -12,7 +12,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from src.model.modelDAO import UserDao
 from src.model.modelDB import Project, User, user_project_association
 from src.test.test_get_project import MEMBER_ID, OTHER_ID
 from src.test.test_project_writes import (  # noqa: F401 (fixtures)
@@ -36,15 +35,6 @@ from src.test.test_update_project import (  # noqa: F401 (fixture)
 )
 
 NEWCOMER_ID = "user-newcomer"
-
-
-@pytest.fixture(autouse=True)
-def user_dao(main_api, client, db):
-    """The account DAO, made at start-up like project_DAO: before the owner
-    check, /shareProject looked the account up through it."""
-    main_api.user_DAO = UserDao(db())
-    yield
-    del main_api.user_DAO
 
 
 def email(user_id):
