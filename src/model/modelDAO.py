@@ -1,3 +1,4 @@
+import logging
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -12,6 +13,8 @@ from ..utils.configurationManager import manage_configurations
 from copy import deepcopy
 from collections import defaultdict
 from collections import Counter
+
+logger = logging.getLogger(__name__)
 
 class UserDao:
     def __init__(self, db: Session):
@@ -423,8 +426,10 @@ class ProjectDao:
                         break
                 break
             return {"transactionId": "1", "message": "Configuration applied successfully", "data": project_json, }
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+        except Exception:
+            # The error text can hold a SQL query and its values: log only.
+            logger.exception("applyConfiguration failed for project %s", project_id)
+            raise HTTPException(status_code=500, detail="The configuration could not be applied")
 
     def get_model_configurations(self, project_id: str, model_id: str, user_id: str,
                                  is_admin: bool = False):

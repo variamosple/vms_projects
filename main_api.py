@@ -952,8 +952,11 @@ def add_configuration(request: Request, project_id: str, config_input: Configura
         return project_DAO.add_configuration(project_id, config_input.project_json, config_input.id_feature_model, config_input.config_name, request.state.user.id)
     except HTTPException as e:
         raise e
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        # The error text holds the SQL query and its values: it stays in the
+        # log, the client gets a plain message (PRJ-51).
+        logger.exception("addConfiguration failed for project %s", project_id)
+        raise HTTPException(status_code=500, detail="The configuration could not be saved")
 
 @app.delete("/deleteConfiguration", dependencies=[Depends(is_authenticated)])
 def delete_configuration(request: Request, project_id: str, model_id : str, configuration_id: str, db: Session = Depends(get_db)):
@@ -962,8 +965,9 @@ def delete_configuration(request: Request, project_id: str, model_id : str, conf
         return project_DAO.delete_configuration_from_project(project_id, model_id, configuration_id, request.state.user.id)
     except HTTPException as e:
         raise e
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("deleteConfiguration failed for project %s", project_id)
+        raise HTTPException(status_code=500, detail="The configuration could not be deleted")
 
 @app.get("/getConfiguration", dependencies=[Depends(is_authenticated)])
 def get_configuration(project_id: str, configuration_id: str, db: Session = Depends(get_db)):
