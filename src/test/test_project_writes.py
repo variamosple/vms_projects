@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import ARRAY
 from sqlalchemy.ext.compiler import compiles
 
-from src.model.modelDAO import ProjectDao
 from src.model.modelDB import Base, Model, ModelConfiguration, Project, User
 from src.test.test_get_project import MEMBER_ID, OTHER_ID, add_member, set_model
 from src.test.test_update_project import (  # noqa: F401 (fixture)
@@ -82,14 +81,22 @@ def client(main_api, db):
             id=request.headers["X-Test-User"], permissions=[]
         )
 
+    def request_session():
+        # As get_db: one session per request, rolled back after an error
+        session = db()
+        try:
+            yield session
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
     main_api.app.dependency_overrides[main_api.is_authenticated] = signed_in
-    # The application is not started: project_DAO, made at start-up, is set
-    # here and removed afterwards.
-    main_api.project_DAO = ProjectDao(db())
+    main_api.app.dependency_overrides[main_api.get_db] = request_session
     try:
         yield TestClient(main_api.app)
     finally:
-        del main_api.project_DAO
         main_api.app.dependency_overrides.clear()
 
 
