@@ -1474,4 +1474,6 @@ async def chat(request: Request, req: AIChatRequest):
     return {"content": content, "usedModelId": used_model}
 
 
-app.include_router(router)
+# Every /api/ai route needs a session: without one, anybody on the Internet
+# could spend the AI keys of the service through /chat (PRJ-28).
+app.include_router(router, dependencies=[Depends(is_authenticated)])
