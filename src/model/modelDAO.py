@@ -259,6 +259,34 @@ class ProjectDao:
             raise HTTPException(status_code=403, detail="Access denied to this project")
         return project
 
+    def _require_reader(self, project_id: str, user_id: str, is_admin: bool = False):
+        """The project a request may read, as when it is opened (get_by_id):
+        its owner, a member, an administrator, or anyone for a template
+        project. 404 when it does not exist or was deleted, 403 otherwise.
+        Also tells whether the reader may see the private models."""
+        project = self.db.query(Project).filter(Project.id == project_id).first()
+        if not project or project.is_deleted:
+            self.db.close()
+            raise HTTPException(status_code=404, detail="Project not found")
+        is_member = self._is_member(project, user_id)
+        if not (is_member or is_admin or project.template):
+            self.db.close()
+            raise HTTPException(status_code=403, detail="Access denied to this project")
+        return project, is_member or is_admin
+
+    def _readable_model(self, project_id: str, model_id: str, can_see_private: bool):
+        """A model of the project its reader may see: 404 for a deleted
+        model, or a private one when the reader is not a member."""
+        model = (
+            self.db.query(Model)
+            .filter(Model.project_id == project_id, Model.id == model_id)
+            .first()
+        )
+        if not model or not self._visible_models([model], can_see_private):
+            self.db.close()
+            raise HTTPException(status_code=404, detail="Model not found")
+        return model
+
     @staticmethod
     def _visible_models(models, can_see_private: bool):
         """The models a reader may receive: never a deleted one, and a
@@ -307,11 +335,14 @@ class ProjectDao:
                 if e.status_code != 404:
                     raise e
 
-            try:
-                collaborators_data = self.get_users(project_id, user_id)
-                collaborators = collaborators_data["data"]["users"]
-            except Exception:
-                collaborators = []
+            # The members are listed to a member only (get_users refuses
+            # the others, and closes the session when it does)
+            if is_member:
+                try:
+                    collaborators_data = self.get_users(project_id, user_id)
+                    collaborators = collaborators_data["data"]["users"]
+                except Exception:
+                    collaborators = []
 
         all_configurations = []
 
@@ -346,20 +377,12 @@ class ProjectDao:
             }
         }
 
-    def apply_configuration(self, project_id: str, model_id: str, configuration_id: str):
-        project = self.db.query(Project).filter(Project.id == project_id).first()
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
-        model = (
-            self.db.query(Model)
-            .filter(
-                Model.project_id == project_id,
-                Model.id == model_id
-            )
-            .first()
-        )
-        if not model:
-            raise HTTPException(status_code=404, detail="Model not found")
+    def apply_configuration(self, project_id: str, model_id: str, configuration_id: str,
+                            user_id: str, is_admin: bool = False):
+        """A configuration applied to a model, for a reader of the project.
+        Nothing is written."""
+        project, can_see_private = self._require_reader(project_id, user_id, is_admin)
+        model = self._readable_model(project_id, model_id, can_see_private)
         configuration = (
             self.db.query(ModelConfiguration)
             .filter(
@@ -385,7 +408,9 @@ class ProjectDao:
 
             updated_model = deepcopy(model)
             updated_model.model = model_json
-            project_json = self._rebuild_project( project.project, project.models)
+            project_json = self._rebuild_project(
+                project.project, self._visible_models(project.models, can_see_private)
+            )
             for product_line in project_json.get("productLines", []):
                 if product_line["id"] != model.product_line_id:
                     continue
@@ -401,18 +426,10 @@ class ProjectDao:
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 
-    def get_model_configurations(self, project_id: str, model_id: str):
-        model = (
-            self.db.query(Model)
-            .filter(
-                Model.project_id == project_id,
-                Model.id == model_id
-            )
-            .first()
-        )
-
-        if not model:
-            raise HTTPException(status_code=404, detail="Model not found")
+    def get_model_configurations(self, project_id: str, model_id: str, user_id: str,
+                                 is_admin: bool = False):
+        _, can_see_private = self._require_reader(project_id, user_id, is_admin)
+        model = self._readable_model(project_id, model_id, can_see_private)
 
         configurations = self._rebuild_configurations(model.configurations)
         model_configs = configurations.get("modelConfigurations", {}).get(model_id, [])
@@ -566,7 +583,9 @@ class ProjectDao:
         return JSONResponse(content=content, status_code=200)
 
     
-    def delete_configuration_from_project(self, project_id: str, model_id: str, configuration_id: str):
+    def delete_configuration_from_project(self, project_id: str, model_id: str,
+                                          configuration_id: str, user_id: str):
+        self._require_member(project_id, user_id, writer=True)
         model = (
             self.db.query(Model)
             .filter(
@@ -670,15 +689,8 @@ class ProjectDao:
                             status_code=200)
 
     def get_users(self, project_id: str, requesting_user_id: str):
-        is_user_associated = self.db.query(user_project_association).filter(
-            and_(
-                user_project_association.c.project_id == project_id,
-                user_project_association.c.user_id == requesting_user_id
-            )
-        ).first()
-        if not is_user_associated:
-            self.db.close()
-            raise Exception("El usuario no tiene permiso para ver los usuarios de este proyecto.")
+        # 403 for an account that is not a member, and not 500
+        self._require_member(project_id, requesting_user_id)
         stmt = select(user_project_association.c.user_id, user_project_association.c.role).where(user_project_association.c.project_id == project_id)
         result = self.db.execute(stmt).fetchall()
 
@@ -762,16 +774,8 @@ class ProjectDao:
            raise HTTPException(status_code=400, detail=f"Missing required fields: {', '.join(missing_fields)}")
 
         project_id = history_data.get("projectId")
-
-        project_exists = self.db.query(exists().where(Project.id == project_id)).scalar()
-        if not project_exists:
-             self.db.close()
-             raise HTTPException(status_code=404, detail="Project not found")
-
-        is_member = self.db.query(user_project_association).filter(and_(user_project_association.c.project_id == project_id, user_project_association.c.user_id == user_id)).first()
-        if not is_member:
-            self.db.close()
-            raise HTTPException(status_code=403, detail="User does not have access to this project")
+        # Writing in the history of a project: its owner or an editor
+        self._require_member(project_id, user_id, writer=True)
 
         history = ProjectHistory(id=str(uuid4()), project_id=project_id, model_id=history_data.get("modelId"), user_id=user.id, action_type=history_data.get("actionType"), 
                                  entity_type=history_data.get("entityType"), entity_id=history_data.get("entityId"), entity_name=history_data.get("entityName"), old_value=history_data.get("oldValue"), new_value=history_data.get("newValue"), description=history_data.get("description"), created_at=datetime.now())
@@ -782,15 +786,7 @@ class ProjectDao:
         return JSONResponse(content=content, status_code=200)
     
     def get_history(self, project_id: str, user_id: str):
-        project_exists = self.db.query(exists().where(Project.id == project_id)).scalar()
-        if not project_exists:
-            self.db.close()
-            raise HTTPException(status_code=404, detail="Project not found")
-
-        is_member = self.db.query(user_project_association).filter(and_(user_project_association.c.project_id == project_id, user_project_association.c.user_id == user_id)).first()
-        if not is_member:
-            self.db.close()
-            raise HTTPException(status_code=403, detail="User does not have access to this project")
+        self._require_member(project_id, user_id)
 
         records = (self.db.query(ProjectHistory).filter(ProjectHistory.project_id == project_id).order_by(ProjectHistory.created_at.desc()).all())
         records_list = []
@@ -805,6 +801,18 @@ class ProjectDao:
         if not user:  
             self.db.close()
             raise Exception("El usuario no existe")
+        project_id = annotation_data.get("projectId")
+        model_id = annotation_data.get("modelId")
+        if not project_id or not model_id:
+            self.db.close()
+            raise HTTPException(status_code=400, detail="Missing required fields: projectId, modelId")
+        # Annotating a project: its owner or an editor
+        self._require_member(project_id, user_id, writer=True)
+        # A model not saved yet has no row; a saved one belongs to the project
+        model = self.db.query(Model).filter(Model.id == model_id).first()
+        if model is not None and model.project_id != project_id:
+            self.db.close()
+            raise HTTPException(status_code=404, detail="Model not found")
         annotation = ProjectAnnotation(id=str(uuid4()), project_id=annotation_data.get("projectId"), model_id=annotation_data.get("modelId"), user_id=user.id, 
                                        annotation=annotation_data.get("annotation"), is_resolved=False, created_at=datetime.now(), updated_at=datetime.now())
         self.db.add(annotation)
@@ -813,8 +821,25 @@ class ProjectDao:
         self.db.close()
         return JSONResponse(content=content, status_code=200)
     
-    def get_annotations(self, model_id: str):
-        records = (self.db.query(ProjectAnnotation).filter(ProjectAnnotation.model_id == model_id).order_by(ProjectAnnotation.created_at.desc()).all())
+    def get_annotations(self, model_id: str, user_id: str, is_admin: bool = False):
+        # The project comes from the model, or from its annotations when the
+        # model is not saved yet; its readers are those who may open it.
+        model = self.db.query(Model).filter(Model.id == model_id).first()
+        first = None if model else (
+            self.db.query(ProjectAnnotation)
+            .filter(ProjectAnnotation.model_id == model_id)
+            .order_by(ProjectAnnotation.created_at)
+            .first()
+        )
+        project_id = model.project_id if model else (first.project_id if first else None)
+        if project_id is None:
+            self.db.close()
+            return JSONResponse(content={"transactionId": "1", "message": "Annotations retrieved successfully", "data": []}, status_code=200)
+        _, can_see_private = self._require_reader(project_id, user_id, is_admin)
+        if model is not None and not self._visible_models([model], can_see_private):
+            self.db.close()
+            raise HTTPException(status_code=404, detail="Model not found")
+        records = (self.db.query(ProjectAnnotation).filter(ProjectAnnotation.model_id == model_id, ProjectAnnotation.project_id == project_id).order_by(ProjectAnnotation.created_at.desc()).all())
         annotations = []
         for annotation in records:   
             annotations.append({"id": annotation.id, "projectId": annotation.project_id, "modelId": annotation.model_id, "userId": annotation.user_id, "userName": annotation.user_ref.name if annotation.user_ref else None, "isResolved": annotation.is_resolved, "createdAt": annotation.created_at.isoformat() if annotation.created_at else None, "updatedAt": annotation.updated_at.isoformat() if annotation.updated_at else None})
@@ -822,22 +847,24 @@ class ProjectDao:
         self.db.close()
         return JSONResponse(content=content, status_code=200)
     
-    def delete_annotation(self, annotation_id: str):
+    def delete_annotation(self, annotation_id: str, user_id: str):
         annotation = (self.db.query(ProjectAnnotation).filter(ProjectAnnotation.id == annotation_id).first())
         if not annotation:
             self.db.close()
             raise HTTPException(status_code=404, detail="Annotation not found")
+        self._require_member(annotation.project_id, user_id, writer=True)
         self.db.delete(annotation)
         self.db.commit()
         content = {"transactionId": "1", "message": "Annotation deleted successfully", "data": {"id": annotation_id}}
         self.db.close()
         return JSONResponse(content=content, status_code=200)
     
-    def resolve_annotation(self, annotation_id: str):
+    def resolve_annotation(self, annotation_id: str, user_id: str):
         annotation = (self.db.query(ProjectAnnotation).filter(ProjectAnnotation.id == annotation_id).first())
         if not annotation:
             self.db.close()
             raise HTTPException(status_code=404, detail="Annotation not found")
+        self._require_member(annotation.project_id, user_id, writer=True)
         annotation.is_resolved = True
         annotation.updated_at = datetime.now()
         self.db.commit()
@@ -845,11 +872,12 @@ class ProjectDao:
         self.db.close()
         return JSONResponse(content=content, status_code=200)
     
-    def unresolve_annotation(self, annotation_id: str):
+    def unresolve_annotation(self, annotation_id: str, user_id: str):
         annotation = (self.db.query(ProjectAnnotation).filter(ProjectAnnotation.id == annotation_id).first())
         if not annotation:
             self.db.close()
             raise HTTPException(status_code=404, detail="Annotation not found")
+        self._require_member(annotation.project_id, user_id, writer=True)
         annotation.is_resolved = False
         annotation.updated_at = datetime.now()
         self.db.commit()
@@ -857,11 +885,12 @@ class ProjectDao:
         self.db.close()
         return JSONResponse(content=content, status_code=200)
     
-    def update_annotation(self, annotation_id: str, annotation_data: dict):
+    def update_annotation(self, annotation_id: str, annotation_data: dict, user_id: str):
         annotation_record = (self.db.query(ProjectAnnotation).filter(ProjectAnnotation.id == annotation_id).first())
         if not annotation_record:
             self.db.close()
             raise HTTPException(status_code=404, detail="Annotation not found")
+        self._require_member(annotation_record.project_id, user_id, writer=True)
         annotation_record.annotation = annotation_data.get("annotation")
         annotation_record.updated_at = datetime.now()
         flag_modified(annotation_record, "annotation")
@@ -881,15 +910,15 @@ class ProjectDao:
         model_id = conflict_data.get("modelId")
         entity_id = conflict_data.get("entityId")
 
-        project_exists = self.db.query(exists().where(Project.id == project_id)).scalar()
-        if not project_exists:
-            self.db.close()
-            raise HTTPException(status_code=404, detail="Project not found")
+        # Proposing a change: the owner or an editor of the project
+        project = self._require_member(project_id, user_id, writer=True)
 
-        is_member = self.db.query(user_project_association).filter(and_(user_project_association.c.project_id == project_id, user_project_association.c.user_id == user_id)).first()
-        if not is_member:
+        # A proposal recorded for another account (remoteUserId): that account
+        # must also be able to change the project (PRJ-07)
+        remote_user_id = conflict_data.get("remoteUserId")
+        if remote_user_id and remote_user_id != user_id and not self._is_writer(project, remote_user_id):
             self.db.close()
-            raise HTTPException(status_code=403, detail="User does not have access to this project")
+            raise HTTPException(status_code=403, detail="The other account cannot change this project")
 
         conflict = (self.db.query(ProjectConflict).filter(ProjectConflict.model_id == model_id, ProjectConflict.entity_id == entity_id, ProjectConflict.status == "pending").first())
         CONFLICT_EXPIRATION = timedelta(days=1)
@@ -919,7 +948,6 @@ class ProjectDao:
             else:
                 self.db.add(ProjectConflictChange(id=str(uuid4()), conflict_id=conflict.id, user_id=user_id, proposed_value=proposed_value, operation=operation, created_at=datetime.now()))
                 
-        remote_user_id = conflict_data.get("remoteUserId")
         remote_value = conflict_data.get("remoteProposedValue")
         remote_operation = conflict_data.get("remoteOperation")
 
@@ -946,14 +974,11 @@ class ProjectDao:
             self.db.close()
             raise HTTPException(status_code=404, detail="Conflict not found")
 
+        self._require_member(conflict.project_id, user_id, writer=True)
+
         if conflict.status == "resolved":
             self.db.close()
             raise HTTPException(status_code=409, detail="Conflict has already been resolved")
-
-        is_member = self.db.query(user_project_association).filter(and_(user_project_association.c.project_id == conflict.project_id, user_project_association.c.user_id == user_id)).first()
-        if not is_member:  
-            self.db.close()
-            raise HTTPException(status_code=403, detail="User does not have access to this project")
 
         existing = self.db.query(ProjectConflictChange).filter(and_(ProjectConflictChange.conflict_id == conflict_id, ProjectConflictChange.user_id == user_id,)).first()
         if existing:
@@ -978,6 +1003,10 @@ class ProjectDao:
             self.db.close()
             raise HTTPException(status_code=404, detail="Conflict not found")
 
+        # Voting: the owner or an editor; a viewer, or a member without a
+        # role, is refused (and is not counted below)
+        self._require_member(conflict.project_id, user_id, writer=True)
+
         if conflict.status == "resolved":
             self.db.close()
             raise HTTPException(status_code=409, detail="Conflict has already been resolved")
@@ -985,15 +1014,6 @@ class ProjectDao:
         if field_name not in (conflict.conflicting_fields or []):
             self.db.close()
             raise HTTPException(status_code=400, detail=f"'{field_name}' is not a conflicting field for this conflict")
-
-        is_member = self.db.query(user_project_association).filter(and_(user_project_association.c.project_id == conflict.project_id, user_project_association.c.user_id == user_id)).first()
-        if not is_member:
-            self.db.close()
-            raise HTTPException(status_code=403, detail="User does not have access to this project")
-        
-        if is_member.role == "viewer":  
-            self.db.close()
-            raise HTTPException(status_code=403, detail="Viewers are not allowed to vote on conflicts")
 
         change = self.db.query(ProjectConflictChange).filter(and_(ProjectConflictChange.id == change_id, ProjectConflictChange.conflict_id == conflict_id)).first()
         if not change:
@@ -1015,7 +1035,7 @@ class ProjectDao:
         fields = conflict.conflicting_fields or []
 
         if fields:
-            member_count = (self.db.query(user_project_association).filter(user_project_association.c.project_id == conflict.project_id, user_project_association.c.role != "viewer").count())
+            member_count = (self.db.query(user_project_association).filter(user_project_association.c.project_id == conflict.project_id, user_project_association.c.role.in_(self.WRITER_ROLES)).count())
 
             if member_count > 0:
                 votes_by_field = defaultdict(set)
@@ -1035,15 +1055,7 @@ class ProjectDao:
         return JSONResponse(content=content, status_code=200)
     
     def get_conflicts(self, project_id: str, user_id: str, model_id: str = None):
-        project_exists = self.db.query(exists().where(Project.id == project_id)).scalar()
-        if not project_exists:
-            self.db.close()
-            raise HTTPException(status_code=404, detail="Project not found")
-
-        is_member = self.db.query(user_project_association).filter(and_(user_project_association.c.project_id == project_id, user_project_association.c.user_id == user_id)).first()
-        if not is_member:
-            self.db.close()
-            raise HTTPException(status_code=403, detail="User does not have access to this project")
+        self._require_member(project_id, user_id)
 
         query = (self.db.query(ProjectConflict).options(selectinload(ProjectConflict.changes).selectinload(ProjectConflictChange.user_ref), selectinload(ProjectConflict.votes)).filter(ProjectConflict.project_id == project_id))
         if model_id:  
@@ -1099,10 +1111,8 @@ class ProjectDao:
             self.db.close()
             raise HTTPException(status_code=404, detail="Conflict not found")
 
-        is_member = self.db.query(user_project_association).filter(and_(user_project_association.c.project_id == conflict.project_id, user_project_association.c.user_id == user_id)).first()
-        if not is_member:
-            self.db.close()
-            raise HTTPException(status_code=403, detail="User does not have access to this project")
+        # Forcing the resolution: the owner or an editor, not a viewer
+        self._require_member(conflict.project_id, user_id, writer=True)
 
         if conflict.status == "resolved":
             self.db.close()
