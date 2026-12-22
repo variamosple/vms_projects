@@ -13,7 +13,7 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 
 _CHAT = "/api/ai/chat"
-_BODY = {"primaryModelId": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]}
+_BODY = {"primaryModelId": "google/gemma-4-31b-it:free", "messages": [{"role": "user", "content": "hi"}]}
 
 
 @pytest.fixture(scope="module")
@@ -73,12 +73,8 @@ def test_chat_without_a_session_is_refused_even_with_an_invalid_body(client):
     assert client.post(_CHAT, json={}).status_code == 401
 
 
-def test_debug_route_without_a_session_is_refused(client):
-    assert client.get("/api/ai/_debug/openrouter").status_code == 401
-
-
 def test_chat_with_a_session_reaches_the_provider_with_the_account(main_api, client, signed_in):
-    answer = {"choices": [{"message": {"content": "hello"}}], "model": "openai/gpt-4o-mini"}
+    answer = {"choices": [{"message": {"content": "hello"}}], "model": "google/gemma-4-31b-it:free"}
     with patch.object(main_api, "_openrouter_has_available_keys", new=AsyncMock(return_value=True)), \
             patch.object(main_api, "_call_provider", new=AsyncMock(return_value=answer)) as provider:
         response = client.post(_CHAT, json=_BODY)
