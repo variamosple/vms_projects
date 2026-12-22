@@ -21,7 +21,6 @@ from src.test.test_project_writes import (  # noqa: F401 (fixtures)
     configuration_names,
     db,
     delete,
-    main_api,
     project,
     rename,
     save,

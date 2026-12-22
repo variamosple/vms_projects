@@ -30,7 +30,6 @@ from src.test.test_project_writes import (  # noqa: F401 (fixtures)
     client,
     configuration_names,
     db,
-    main_api,
     project,
 )
 from src.test.test_update_project import (  # noqa: F401 (fixture)
