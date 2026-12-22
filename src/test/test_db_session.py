@@ -16,7 +16,6 @@ from src.test.test_project_writes import (  # noqa: F401 (fixtures)
     as_user,
     client,
     db,
-    main_api,
     project,
     save,
 )

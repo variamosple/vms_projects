@@ -21,7 +21,6 @@ from src.test.test_project_writes import (  # noqa: F401 (fixtures)
     client,
     configuration_names,
     db,
-    main_api,
     project,
     save,
     stored_models,

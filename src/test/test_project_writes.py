@@ -1,15 +1,11 @@
 """Changing a project (save, rename, delete, add a configuration): only its
 owner or a member may do it, and only the owner may delete it.
 
-The routes are called over HTTP. main_api is imported with a stand-in for
-src.db_connector, as in test_routes_session, and its project DAO works on
-the in-memory SQLite database of the tests of POST /saveProject. The session
+The routes are called over HTTP. The project DAO of main_api (conftest) works
+on the in-memory SQLite database of the tests of POST /saveProject. The session
 check is replaced by one that reads the account from a test header.
 """
-import sys
-import types
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -37,29 +33,6 @@ VIEWER_ID = "user-viewer"
 def array_as_json(_type, _compiler, **_kw):
     """SQLite has no ARRAY (project_conflict.conflicting_fields)."""
     return "JSON"
-
-
-@pytest.fixture(scope="module")
-def main_api():
-    stand_in = types.ModuleType("src.db_connector")
-    stand_in.SessionLocal = MagicMock()
-
-    def get_db():
-        yield MagicMock()
-
-    stand_in.get_db = get_db
-    saved = {name: sys.modules.get(name) for name in ("src.db_connector", "main_api")}
-    sys.modules["src.db_connector"] = stand_in
-    sys.modules.pop("main_api", None)
-    try:
-        import main_api
-        yield main_api
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
 
 
 @pytest.fixture

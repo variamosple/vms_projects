@@ -1,42 +1,18 @@
 """The /api/ai routes refuse a request without a session (PRJ-28).
 
 Without a session, anybody could spend the AI keys of the service through
-/api/ai/chat. main_api is imported with a stand-in for src.db_connector, as
-in test_routes_session: no key, no database, no call to an AI provider.
+/api/ai/chat. The main_api fixture (conftest) needs no key and no database,
+and no test calls an AI provider.
 """
-import sys
 import types
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
 _CHAT = "/api/ai/chat"
-_BODY = {"primaryModelId": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]}
-
-
-@pytest.fixture(scope="module")
-def main_api():
-    stand_in = types.ModuleType("src.db_connector")
-    stand_in.SessionLocal = MagicMock()
-
-    def get_db():
-        yield MagicMock()
-
-    stand_in.get_db = get_db
-    saved = {name: sys.modules.get(name) for name in ("src.db_connector", "main_api")}
-    sys.modules["src.db_connector"] = stand_in
-    sys.modules.pop("main_api", None)
-    try:
-        import main_api
-        yield main_api
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
+_BODY = {"primaryModelId": "google/gemma-4-31b-it:free", "messages": [{"role": "user", "content": "hi"}]}
 
 
 @pytest.fixture
@@ -73,12 +49,8 @@ def test_chat_without_a_session_is_refused_even_with_an_invalid_body(client):
     assert client.post(_CHAT, json={}).status_code == 401
 
 
-def test_debug_route_without_a_session_is_refused(client):
-    assert client.get("/api/ai/_debug/openrouter").status_code == 401
-
-
 def test_chat_with_a_session_reaches_the_provider_with_the_account(main_api, client, signed_in):
-    answer = {"choices": [{"message": {"content": "hello"}}], "model": "openai/gpt-4o-mini"}
+    answer = {"choices": [{"message": {"content": "hello"}}], "model": "google/gemma-4-31b-it:free"}
     with patch.object(main_api, "_openrouter_has_available_keys", new=AsyncMock(return_value=True)), \
             patch.object(main_api, "_call_provider", new=AsyncMock(return_value=answer)) as provider:
         response = client.post(_CHAT, json=_BODY)

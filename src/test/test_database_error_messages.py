@@ -2,13 +2,12 @@
 
 The text of a SQLAlchemy error holds the SQL query and its values. The
 configuration routes answered it as the detail of their 500; they now answer
-a plain message and log the error. main_api is imported with a stand-in for
-src.db_connector, as in test_routes_session: no key, no database.
+a plain message and log the error. The main_api fixture (conftest) needs
+no key and no database.
 """
 import logging
-import sys
 import types
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from fastapi import Request
@@ -26,29 +25,6 @@ _CONFIGURATION = "00000000-0000-4000-8000-000000000003"
 
 def _sql_error(kind=IntegrityError):
     return kind(_SQL, {"id": _CONFIGURATION, "name": _VALUE}, Exception("duplicate key value"))
-
-
-@pytest.fixture(scope="module")
-def main_api():
-    stand_in = types.ModuleType("src.db_connector")
-    stand_in.SessionLocal = MagicMock()
-
-    def get_db():
-        yield MagicMock()
-
-    stand_in.get_db = get_db
-    saved = {name: sys.modules.get(name) for name in ("src.db_connector", "main_api")}
-    sys.modules["src.db_connector"] = stand_in
-    sys.modules.pop("main_api", None)
-    try:
-        import main_api
-        yield main_api
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
 
 
 @pytest.fixture
