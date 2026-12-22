@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import text
+from variamos_security import get_public_key
 
 from src.model.health import (
     HealthResponse,
@@ -41,6 +42,20 @@ class HealthService:
                 message="Database unavailable",
             )
 
+    def check_public_key(self) -> DependencyCheck:
+        """Without the public key, no session can be checked as intended."""
+        if get_public_key() is not None:
+            return DependencyCheck(status="UP", latencyMs=0)
+        # As for the database, the cause stays in the log (PRJ-51).
+        logger.warning(
+            "Health check: the public key is not loaded (VARIAMOS_PUBLIC_KEY_PATH)"
+        )
+        return DependencyCheck(
+            status="DOWN",
+            latencyMs=0,
+            message="Authentication unavailable",
+        )
+
     def get_memory_info(self) -> SystemMemoryInfo:
         try:
             # Memory usage using Python's standard library (resource & /proc/meminfo on Linux)
@@ -69,9 +84,11 @@ class HealthService:
     def assess_health(self, db: Session) -> Tuple[HealthResponse, int]:
         req_start = time.time()
         db_check = self.check_database(db)
+        key_check = self.check_public_key()
         memory_info = self.get_memory_info()
 
-        overall_status: HealthStatus = "UP" if db_check.status == "UP" else "DEGRADED"
+        all_up = db_check.status == "UP" and key_check.status == "UP"
+        overall_status: HealthStatus = "UP" if all_up else "DEGRADED"
         http_status_code = 200 if overall_status == "UP" else 503
 
         response_payload = HealthResponse(
@@ -83,6 +100,7 @@ class HealthService:
             responseTimeMs=round((time.time() - req_start) * 1000, 2),
             checks=HealthChecks(
                 database=db_check,
+                security=key_check,
                 memory=memory_info,
             ),
         )

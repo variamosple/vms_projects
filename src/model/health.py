@@ -16,6 +16,7 @@ class DependencyCheck(BaseModel):
 
 class HealthChecks(BaseModel):
     database: DependencyCheck
+    security: DependencyCheck
     memory: SystemMemoryInfo
 
 class HealthResponse(BaseModel):
