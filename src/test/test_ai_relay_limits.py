@@ -1,15 +1,12 @@
 """The AI relay limits what an account can spend, and tells the client and the
 log nothing of the provider's answer or of the conversation (PRJ-29 to PRJ-31).
 
-main_api is imported with a stand-in for src.db_connector, as in
-test_ai_routes_session. The providers are httpx mock transports with fake
-keys: no call leaves the machine.
+The providers are httpx mock transports with fake keys: no call leaves the
+machine.
 """
 import logging
 import re
-import sys
 import types
-from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -23,29 +20,6 @@ _PROMPT = "prompt-of-the-user"
 _SECRET = "detail-of-the-provider"
 # What makes the editor call the same model again (Chatbot.tsx)
 _EDITOR_RETRIES = re.compile(r"timeout|network|temporar|socket|ECONN|429|rate limit|Too Many", re.I)
-
-
-@pytest.fixture(scope="module")
-def main_api():
-    stand_in = types.ModuleType("src.db_connector")
-    stand_in.SessionLocal = MagicMock()
-
-    def get_db():
-        yield MagicMock()
-
-    stand_in.get_db = get_db
-    saved = {name: sys.modules.get(name) for name in ("src.db_connector", "main_api")}
-    sys.modules["src.db_connector"] = stand_in
-    sys.modules.pop("main_api", None)
-    try:
-        import main_api
-        yield main_api
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
 
 
 @pytest.fixture
