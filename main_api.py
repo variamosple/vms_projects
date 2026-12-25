@@ -1238,7 +1238,7 @@ async def chat(request: Request, req: AIChatRequest):
         raise _ai_error(400, "This AI model is not available")
     size = _messages_bytes(req.messages)
     if size > AI_MAX_MESSAGE_BYTES:
-        logger.warning("[ai] request too large: model=%s bytes=%d", model, size)
+        logger.warning("[ai] request too large: bytes=%d", size)
         raise _ai_error(413, AI_TOO_LARGE)
 
     user_obj = getattr(getattr(request, "state", None), "user", None)
@@ -1264,11 +1264,11 @@ async def chat(request: Request, req: AIChatRequest):
     try:
         data = await asyncio.wait_for(_call_provider(payload, provider), AI_CALL_SECONDS)
     except asyncio.TimeoutError:
-        logger.warning("[ai] no answer in %.0f s: model=%s", AI_CALL_SECONDS, model)
+        logger.warning("[ai] no answer in %.0f s: provider=%s", AI_CALL_SECONDS, provider)
         raise _ai_error(504, AI_TIMEOUT)
 
     if _is_cut(data):
-        logger.warning("[ai] answer cut at the token limit: model=%s", model)
+        logger.warning("[ai] answer cut at the token limit: provider=%s", provider)
         raise _ai_error(502, AI_CUT)
 
     content = extract_text_content(data)
