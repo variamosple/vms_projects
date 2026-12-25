@@ -40,11 +40,11 @@ def relay(main_api, monkeypatch):
 
     for name in ("openrouter", "deepseek"):
         monkeypatch.setattr(main_api, f"_{name}_keys", [f"fake-key-of-{name}"])
-        monkeypatch.setattr(main_api, f"_{name}_key_state", {})
         monkeypatch.setattr(main_api, f"_{name}_client",
                             httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(main_api, "_openrouter_key_state", {})
     monkeypatch.setattr(main_api, "_ai_account_calls", {})
-    # The free models wait beyond 10 calls a minute per key: not in the tests
+    # The free models are limited to 10 calls a minute per key: not in the tests
     monkeypatch.setattr(main_api, "_free_rpm_limiters", {})
     monkeypatch.setattr(main_api, "_free_global_limiter", main_api.SlidingWindowRateLimiter(1000, 60.0))
     monkeypatch.setitem(main_api.app.dependency_overrides, main_api.is_authenticated, session)
@@ -159,7 +159,8 @@ def test_a_provider_error_stays_in_the_log(relay, caplog, model, answer, status,
     assert _message(response) == message
     assert not _EDITOR_RETRIES.search(message)
     assert _SECRET not in response.text
-    assert _SECRET in caplog.text
+    # The message of a 401 may quote a part of the key: not in the log either
+    assert (_SECRET in caplog.text) is ("status=401" not in caplog.text)
     if status == 429:
         assert response.headers["retry-after"] == "12"
 
@@ -179,7 +180,7 @@ def test_only_a_401_disables_a_key(main_api, relay, status, disabled):
     # A 400 whose text speaks of an invalid token used to disable the key too
     relay.answer = httpx.Response(status, json={"error": {"code": status, "message": "invalid max token"}})
     relay.ask(_FREE)
-    state = main_api._openrouter_key_state["fake-key-of-openrouter"]
+    state = main_api._openrouter_key_state.get("fake-key-of-openrouter", {})
     assert ("disabled_until" in state) is disabled
 
 
