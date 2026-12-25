@@ -7,7 +7,6 @@ from fastapi.responses import JSONResponse
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from uvicorn.logging import DefaultFormatter
-from starlette.requests import Request as StarletteRequest
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from src.utils.arbol import generate_json, parse_uvl_content
@@ -21,7 +20,6 @@ from typing import Any, Dict, List, Optional, Literal
 from urllib.parse import urlparse
 import httpx
 import asyncio
-import random
 from src.db_connector import get_db, SessionLocal
 from fastapi.middleware.cors import CORSMiddleware
 from passlib.context import CryptContext
@@ -88,13 +86,10 @@ _openrouter_key_state: Dict[str, Dict[str, Any]] = {}  # {key: {"cooldown_until"
 _openrouter_last_idx: int = 0
 _openrouter_client: Optional[httpx.AsyncClient] = None
 _conflict_auto_resolve_task: Optional[asyncio.Task] = None
-_openrouter_model_state: Dict[str, float] = {} 
-_model_lock = asyncio.Lock()
 
 # DeepSeek (same pattern as OpenRouter)
 DEEPSEEK_URL = "https://api.deepseek.com/v1/chat/completions"
 _deepseek_keys: List[str] = []
-_deepseek_key_state: Dict[str, Dict[str, Any]] = {}  # {key: {"cooldown_until": float, "disabled_until": float}}
 _deepseek_last_idx: int = 0
 _deepseek_client: Optional[httpx.AsyncClient] = None
 _deepseek_init_lock = asyncio.Lock()
@@ -131,12 +126,16 @@ def _load_deepseek_keys() -> List[str]:
 
 _openrouter_init_lock = asyncio.Lock()
 
-def _mask_key(k: str) -> str:
-    if not k:
-        return "empty"
-    if len(k) <= 10:
-        return "***"
-    return f"{k[:6]}…{k[-4:]}"
+def _key_rank(keys: List[str], api_key: str) -> str:
+    """How the log names a key: its place in the list, nothing of the key."""
+    return f"{keys.index(api_key) + 1}/{len(keys)}" if api_key in keys else "?"
+
+
+def _exception_for_log(e: Exception) -> str:
+    """Without the message that quotes an illegal header: the key is in it."""
+    message = str(e)
+    return type(e).__name__ if "Bearer" in message else f"{type(e).__name__}: {message[:300]}"
+
 
 async def _ensure_openrouter_initialized():
     global _openrouter_keys, _openrouter_client
@@ -148,12 +147,10 @@ async def _ensure_openrouter_initialized():
         # re-check dentro del lock
         if not _openrouter_keys:
             _openrouter_keys = _load_openrouter_keys()
-            logger.info("OpenRouter keys loaded: %d [%s]",
-                        len(_openrouter_keys),
-                        ", ".join(_mask_key(k) for k in _openrouter_keys))
+            logger.info("OpenRouter keys loaded: %d", len(_openrouter_keys))
 
         if _openrouter_client is None:
-            timeout = httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=10.0)
+            timeout = httpx.Timeout(connect=10.0, read=AI_CALL_SECONDS, write=10.0, pool=10.0)
             limits = httpx.Limits(max_connections=50, max_keepalive_connections=20)
             _openrouter_client = httpx.AsyncClient(timeout=timeout, limits=limits, http2=True)
             logger.info("OpenRouter client initialized.")
@@ -168,12 +165,10 @@ async def _ensure_deepseek_initialized():
     async with _deepseek_init_lock:
         if not _deepseek_keys:
             _deepseek_keys = _load_deepseek_keys()
-            logger.info("DeepSeek keys loaded: %d [%s]",
-                        len(_deepseek_keys),
-                        ", ".join(_mask_key(k) for k in _deepseek_keys))
+            logger.info("DeepSeek keys loaded: %d", len(_deepseek_keys))
 
         if _deepseek_client is None:
-            timeout = httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=10.0)
+            timeout = httpx.Timeout(connect=10.0, read=AI_CALL_SECONDS, write=10.0, pool=10.0)
             limits = httpx.Limits(max_connections=50, max_keepalive_connections=20)
             _deepseek_client = httpx.AsyncClient(timeout=timeout, limits=limits, http2=True)
             logger.info("DeepSeek client initialized.")
@@ -216,16 +211,8 @@ def _retry_after_seconds(resp: httpx.Response) -> float:
         return 0.0
 
 
-def _model_available(model: str, now: float) -> bool:
-    until = _openrouter_model_state.get(model, 0.0)
-    return now >= until
-
-def _mark_model_cooldown(model: str, seconds: float):
-    now = time.time()
-    _openrouter_model_state[model] = max(_openrouter_model_state.get(model, 0.0), now + max(0.0, seconds))
-
-def _build_openrouter_headers(request: Request, api_key: str) -> Dict[str, str]:
-    referer = (request.headers.get("origin") or "https://app.variamos.com")
+def _build_openrouter_headers(api_key: str) -> Dict[str, str]:
+    referer = "https://app.variamos.com"
     title = "VariaMos"
 
     return {
@@ -234,14 +221,6 @@ def _build_openrouter_headers(request: Request, api_key: str) -> Dict[str, str]:
         "HTTP-Referer": referer,
         "X-Title": title,
     }
-
-async def _openrouter_post_with_key(payload: Dict[str, Any], request: Request, api_key: str) -> httpx.Response:
-    global _openrouter_client
-    if _openrouter_client is None:
-        raise HTTPException(status_code=500, detail="OpenRouter client not initialized")
-
-    headers = _build_openrouter_headers(request, api_key)
-    return await _openrouter_client.post(OPENROUTER_URL, json=payload, headers=headers)
 
 async def _pick_key_round_robin(now: float) -> Optional[str]:
     global _openrouter_last_idx
@@ -261,24 +240,6 @@ async def _pick_key_round_robin(now: float) -> Optional[str]:
 
     return None
 
-def _openrouter_body_error(data: Any) -> Optional[Dict[str, Any]]:
-    if not isinstance(data, dict):
-        return None
-    err = data.get("error")
-    if isinstance(err, dict) and err.get("message"):
-        return {
-            "code": err.get("code"),
-            "message": err.get("message"),
-            "metadata": err.get("metadata"),
-        }
-    return None
-
-def _as_int(x: Any, default: int) -> int:
-    try:
-        return int(x)
-    except Exception:
-        return default
-    
 def _normalize_error_code(code: Any, default: int = 500) -> int:
     if code is None:
         return default
@@ -300,67 +261,6 @@ def _normalize_error_code(code: Any, default: int = 500) -> int:
         if "bad_request" in s:
             return 400
     return default
-
-
-async def _client_gone(request: StarletteRequest) -> bool:
-    try:
-        return await request.is_disconnected()
-    except Exception:
-        return False
-    
-def _filter_models_by_availability(payload: Dict[str, Any], now: float) -> Dict[str, Any]:
-    # construye lista candidata
-    candidates: List[str] = []
-    if isinstance(payload.get("models"), list):
-        candidates = [m for m in payload["models"] if isinstance(m, str)]
-    elif isinstance(payload.get("model"), str):
-        candidates = [payload["model"]]
-
-    # filtra por cooldown
-    available = [m for m in candidates if _model_available(m, now)]
-    if not available:
-        return {}
-
-    # reconstruye payload consistente
-    p2 = dict(payload)
-    p2["model"] = available[0]
-    if len(available) > 1:
-        p2["models"] = available
-        p2["route"] = "fallback"
-    else:
-        p2.pop("models", None)
-        p2.pop("route", None)
-    return p2
-
-
-def _seconds_until_any_model_available(payload: Dict[str, Any], now: float) -> float:
-    candidates: List[str] = []
-    if isinstance(payload.get("models"), list):
-        candidates = [m for m in payload["models"] if isinstance(m, str)]
-    elif isinstance(payload.get("model"), str):
-        candidates = [payload["model"]]
-
-    waits = []
-    for m in candidates:
-        until = _openrouter_model_state.get(m, 0.0)
-        if until > now:
-            waits.append(until - now)
-    return min(waits) if waits else 0.0
-
-def _candidate_models(payload: Dict[str, Any]) -> List[str]:
-    ms = payload.get("models")
-    if isinstance(ms, list) and ms:
-        return [m for m in ms if isinstance(m, str)]
-    m = payload.get("model")
-    return [m] if isinstance(m, str) else []
-    
-
-
-
-def _backoff_seconds(attempt_idx: int, base: float = 1.0, cap: float = 12.0) -> float:
-    t = min(cap, base * (2 ** attempt_idx))
-    # jitter +-25%
-    return t * (0.75 + random.random() * 0.5)
 
 
 def _openrouter_any_error(data: Any) -> Optional[Dict[str, Any]]:
@@ -457,6 +357,22 @@ def _count_account_call(account: str) -> None:
     _ai_account_calls[account] = calls + [now]
 
 
+# One call, its wait for a place included. The proxy in front of the service
+# gives up at 60 s: past it, nobody reads the answer. The read timeout of httpx
+# is not enough: DeepSeek sends empty lines while it works, and each one starts
+# that timeout again. If the proxy waits longer one day, raise this too.
+AI_CALL_SECONDS = 55.0
+# A free call that would wait longer for its place is refused at once.
+AI_MAX_QUEUE_SECONDS = 10.0
+# The tokens of an answer, reasoning included, for the paid models. A large
+# model of the editor rewritten in full takes about 27,000. The free models
+# keep their own limits: they cost nothing, and a value above the context of a
+# small one would be refused.
+AI_MAX_TOKENS = 32768
+# The UTF-8 bytes of the messages of a call. The largest model edited with the
+# AI makes about 300 KB of them.
+AI_MAX_MESSAGE_BYTES = 500_000
+
 # The editor shows these messages and tries its next model. It tries the same
 # model again when the message holds "timeout", "network", "429" or "rate
 # limit": none of them does.
@@ -465,6 +381,8 @@ AI_UNREACHABLE = "The AI provider could not be reached"
 AI_BUSY = "The AI model is busy, try again later"
 AI_FAILED = "The AI provider could not process the request"
 AI_NO_PROVIDER = "No AI providers available"
+AI_TOO_LARGE = "The request to the AI is too large"
+AI_CUT = "The AI answer was too long and was cut"
 
 
 def _ai_error(status_code: int, message: str, retry_after: Optional[float] = None) -> HTTPException:
@@ -478,9 +396,14 @@ def _ai_error(status_code: int, message: str, retry_after: Optional[float] = Non
     return HTTPException(status_code=status_code, detail={"error": error}, headers=headers)
 
 
-def _provider_error_for_log(body: Any) -> str:
-    """The code and the message of a provider error, cut: never the whole body."""
+def _provider_error_for_log(body: Any, status: int) -> str:
+    """
+    The code and the message of a provider error, cut: never the whole body.
+    Nor the message of a 401, which may quote a part of the key.
+    """
     err = body.get("error") if isinstance(body, dict) else None
+    if status == 401 or (isinstance(err, dict) and _normalize_error_code(err.get("code")) == 401):
+        return "key refused"
     if isinstance(err, dict):
         return f"code={str(err.get('code'))[:50]!r} message={str(err.get('message'))[:300]!r}"
     if isinstance(err, str):
@@ -492,7 +415,18 @@ def _messages_size(payload: Dict[str, Any]) -> int:
     return sum(len(m.get("content") or "") for m in payload.get("messages") or [])
 
 
-async def call_openrouter_best_effort(payload: Dict[str, Any], request: Request) -> Dict[str, Any]:
+def _messages_bytes(messages: List["ChatMessage"]) -> int:
+    return sum(len(m.content.encode("utf-8", "replace")) for m in messages)
+
+
+def _is_cut(data: Any) -> bool:
+    """The provider stopped at its token limit: the JSON of the model is broken."""
+    choices = data.get("choices") if isinstance(data, dict) else None
+    first = choices[0] if isinstance(choices, list) and choices else None
+    return isinstance(first, dict) and first.get("finish_reason") == "length"
+
+
+async def call_openrouter_best_effort(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     1 sola llamada a OpenRouter por request.
     - Usa round-robin para elegir key disponible
@@ -500,7 +434,8 @@ async def call_openrouter_best_effort(payload: Dict[str, Any], request: Request)
       petición de un usuario, y no debe dejar sin key a los demás (PRJ-30).
     - IMPORTANTÍSIMO: 429 "upstream/provider rate limit" NO debe enfriar (cooldown) la KEY,
       porque no es culpa de la key y te quedas sin keys disponibles.
-      En ese caso, se enfría el MODELO (model cooldown) y se devuelve 429 al front con retryAfter.
+      En ese caso, se devuelve 429 al front con retryAfter.
+    - Un timeout o un error de la petición tampoco enfría la key: los demás la usan.
     - Log: modelo, tamaños, status y duración, nunca la conversación (PRJ-31).
       El error del proveedor queda en el log; el cliente recibe un mensaje genérico.
     """
@@ -565,47 +500,46 @@ async def call_openrouter_best_effort(payload: Dict[str, Any], request: Request)
 
     # throttle local para free
     if model.endswith(":free"):
-        await _free_global_limiter.acquire()
-        await _limiter_for_key(api_key).acquire()
+        key_limiter = _limiter_for_key(api_key)
+        place = await key_limiter.acquire(AI_MAX_QUEUE_SECONDS)
+        try:
+            await _free_global_limiter.acquire(AI_MAX_QUEUE_SECONDS)
+        except HTTPException:
+            key_limiter.release(place)
+            raise
 
-    headers = _build_openrouter_headers(request, api_key)
+    headers = _build_openrouter_headers(api_key)
 
     logger.info("[openrouter][SEND] model=%s key=%s messages=%d chars=%d",
-                model, _mask_key(api_key), len(payload2["messages"]), _messages_size(payload2))
+                model, _key_rank(_openrouter_keys, api_key), len(payload2["messages"]), _messages_size(payload2))
 
     t0 = time.time()
     try:
-        async with _openrouter_sem:
-            resp = await _openrouter_client.post(OPENROUTER_URL, json=payload2, headers=headers)
+        resp = await _openrouter_client.post(OPENROUTER_URL, json=payload2, headers=headers)
     except httpx.TimeoutException as e:
-        _mark_cooldown(api_key, 3.0)
-        logger.exception("[openrouter][RECV] TIMEOUT key=%s err=%s", _mask_key(api_key), str(e))
+        logger.error("[openrouter][RECV] TIMEOUT key=%s err=%s", _key_rank(_openrouter_keys, api_key), _exception_for_log(e))
         raise _ai_error(504, AI_TIMEOUT)
     except httpx.RequestError as e:
         _mark_cooldown(api_key, 3.0)
-        logger.exception("[openrouter][RECV] NETWORK_ERROR key=%s err=%s", _mask_key(api_key), str(e))
+        logger.error("[openrouter][RECV] NETWORK_ERROR key=%s err=%s", _key_rank(_openrouter_keys, api_key), _exception_for_log(e))
         raise _ai_error(502, AI_UNREACHABLE)
 
     elapsed = time.time() - t0
     logger.info("[openrouter][RECV] status=%s elapsed=%.3fs model=%s key=%s retry-after=%s bytes=%d",
-                resp.status_code, elapsed, model, _mask_key(api_key), resp.headers.get("retry-after"), len(resp.content))
+                resp.status_code, elapsed, model, _key_rank(_openrouter_keys, api_key), resp.headers.get("retry-after"), len(resp.content))
 
     body = safe_json(resp)
 
     # --- HTTP != 200 ---
     if resp.status_code != 200:
-        logger.warning("[openrouter] error status=%s model=%s %s", resp.status_code, model, _provider_error_for_log(body))
+        logger.warning("[openrouter] error status=%s model=%s %s", resp.status_code, model, _provider_error_for_log(body, resp.status_code))
         # Si es 429, distinguir provider-upstream vs key/OpenRouter
         if resp.status_code == 429:
             wait_s = _retry_after_seconds(resp) or 8.0
 
-            if _is_provider_upstream_429(body):
-                #  FIX: NO enfriar key; enfriar modelo
-                _mark_model_cooldown(model, wait_s)
-            else:
-                # 429 más "clásico" (por key / gateway): enfriar key + modelo
+            if not _is_provider_upstream_429(body):
+                # 429 más "clásico" (por key / gateway): enfriar key
                 _mark_cooldown(api_key, wait_s)
-                _mark_model_cooldown(model, wait_s)
 
             raise _ai_error(429, AI_BUSY, wait_s)
 
@@ -613,10 +547,7 @@ async def call_openrouter_best_effort(payload: Dict[str, Any], request: Request)
         if resp.status_code == 401:
             # con 3 keys, mejor “sacar” la key rota por un buen rato
             _mark_disabled(api_key, 6 * 3600)  # 6 horas (ajusta)
-            logger.warning("[openrouter] key disabled for next requests: %s (status=%s)", _mask_key(api_key), resp.status_code)
-
-        # Otros errores: cooldown corto para evitar loops
-        _mark_cooldown(api_key, 3.0)
+            logger.warning("[openrouter] key disabled for next requests: %s (status=%s)", _key_rank(_openrouter_keys, api_key), resp.status_code)
 
         raise _ai_error(502, AI_FAILED)
 
@@ -625,23 +556,19 @@ async def call_openrouter_best_effort(payload: Dict[str, Any], request: Request)
     if or_err:
         code = _normalize_error_code(or_err.get("code"), 502)
         logger.warning("[openrouter] embedded error model=%s where=%s %s", model, or_err.get("where"),
-                       _provider_error_for_log({"error": or_err}))
+                       _provider_error_for_log({"error": or_err}, code))
 
         if code == 429:
             wait_s = _retry_after_seconds(resp) or 8.0
             # mismo criterio: provider-upstream vs key
-            if _is_provider_upstream_429(body):
-                _mark_model_cooldown(model, wait_s)
-            else:
+            if not _is_provider_upstream_429(body):
                 _mark_cooldown(api_key, wait_s)
-                _mark_model_cooldown(model, wait_s)
 
             raise _ai_error(429, AI_BUSY, wait_s)
 
         if code == 401:
             _mark_disabled(api_key, 6 * 3600)
 
-        _mark_cooldown(api_key, 3.0)
         raise _ai_error(502, AI_FAILED)
 
     return body
@@ -755,7 +682,7 @@ async def iniciar_app():
         if not _openrouter_keys:
             logger.warning("No OpenRouter keys configured (proxy will fail).")
 
-        timeout = httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=10.0)
+        timeout = httpx.Timeout(connect=10.0, read=AI_CALL_SECONDS, write=10.0, pool=10.0)
         limits = httpx.Limits(max_connections=50, max_keepalive_connections=20)
         _openrouter_client = httpx.AsyncClient(timeout=timeout, limits=limits, http2=False)
         logger.info("OpenRouter client initialized.")
@@ -772,7 +699,7 @@ async def iniciar_app():
         if not _deepseek_keys:
             logger.warning("No DeepSeek keys configured.")
 
-        timeout = httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=10.0)
+        timeout = httpx.Timeout(connect=10.0, read=AI_CALL_SECONDS, write=10.0, pool=10.0)
         limits = httpx.Limits(max_connections=50, max_keepalive_connections=20)
         _deepseek_client = httpx.AsyncClient(timeout=timeout, limits=limits, http2=True)
         logger.info("DeepSeek client initialized.")
@@ -1055,14 +982,9 @@ async def resolve_conflict(request: Request, conflict_id: str, db: Session = Dep
     
 from collections import deque
 
-OPENROUTER_MAX_CONCURRENCY = 3   
-OPENROUTER_MAX_ATTEMPTS = 1      
-OPENROUTER_MAX_TOTAL_WAIT_S = 300
 OPENROUTER_FREE_RPM = 10         
 OPENROUTER_FREE_GLOBAL_RPM = 20  
 
-
-_openrouter_sem = asyncio.Semaphore(OPENROUTER_MAX_CONCURRENCY)
 _openrouter_rr_lock = asyncio.Lock()
 
 class SlidingWindowRateLimiter:
@@ -1072,7 +994,12 @@ class SlidingWindowRateLimiter:
         self._lock = asyncio.Lock()
         self._calls = deque()
 
-    async def acquire(self):
+    async def acquire(self, max_wait: float) -> float:
+        """
+        Takes a place and returns it. Refuses at once with 429 when the place
+        would come after max_wait seconds; a refused call takes none.
+        """
+        deadline = time.monotonic() + max_wait
         while True:
             async with self._lock:
                 now = time.monotonic()
@@ -1082,11 +1009,18 @@ class SlidingWindowRateLimiter:
 
                 if len(self._calls) < self.max_calls:
                     self._calls.append(now)
-                    return
+                    return now
 
                 wait_s = self.window_seconds - (now - self._calls[0])
 
+            if now + wait_s > deadline:
+                raise _ai_error(429, AI_BUSY, wait_s)
             await asyncio.sleep(max(0.0, wait_s))
+
+    def release(self, place: float) -> None:
+        """Gives back a place that served no call."""
+        if place in self._calls:
+            self._calls.remove(place)
 
 _free_rpm_limiters: Dict[str, SlidingWindowRateLimiter] = {}
 _free_global_limiter = SlidingWindowRateLimiter(OPENROUTER_FREE_GLOBAL_RPM, 60.0)
@@ -1098,21 +1032,12 @@ def _limiter_for_key(api_key: str) -> SlidingWindowRateLimiter:
         _free_rpm_limiters[api_key] = lim
     return lim
 
-def _payload_uses_free_models(payload: Dict[str, Any]) -> bool:
-    ms = payload.get("models")
-    if isinstance(ms, list) and ms:
-        return any(isinstance(m, str) and m.endswith(":free") for m in ms)
-    m = payload.get("model")
-    return isinstance(m, str) and m.endswith(":free")
-
-
 class ChatMessage(BaseModel):
     role: Role
     content: str
 
 class AIChatRequest(BaseModel):
     primaryModelId: str = Field(..., min_length=1)
-    fallbackModelIds: List[str] = []
     messages: List[ChatMessage] = Field(..., min_length=1)
 
 class AIChatResult(BaseModel):
@@ -1139,73 +1064,6 @@ def _seconds_until_any_key_available(now: float) -> float:
         if until > now:
             waits.append(until - now)
     return min(waits) if waits else 0.0
-
-
-def _truncate(s: str, n: int = 300) -> str:
-    if not isinstance(s, str):
-        return ""
-    s = s.replace("\n", "\\n")
-    return s[:n] + ("…" if len(s) > n else "")
-
-def _summarize_openrouter_data(data: Any) -> dict:
-    """
-    Resumen seguro y chico (para logs) del response de OpenRouter.
-    No loguea contenido completo ni metadata gigante.
-    """
-    if not isinstance(data, dict):
-        return {"type": type(data).__name__}
-
-    summary: Dict[str, Any] = {
-        "keys": list(data.keys())[:25],
-        "model": data.get("model"),
-    }
-
-    choices = data.get("choices")
-    if isinstance(choices, list):
-        summary["choices_len"] = len(choices)
-        if choices:
-            c0 = choices[0] if isinstance(choices[0], dict) else {}
-            msg = c0.get("message") if isinstance(c0.get("message"), dict) else None
-            if msg is None and isinstance(c0.get("delta"), dict):
-                msg = c0.get("delta")
-
-            raw_content = None
-            if isinstance(msg, dict):
-                raw_content = msg.get("content")
-                # Choice-level error
-            if isinstance(choices, list) and choices:
-                c0 = choices[0] if isinstance(choices[0], dict) else {}
-                c0err = c0.get("error")
-                if isinstance(c0err, dict):
-                    summary["choice0_error"] = {
-                        "code": c0err.get("code"),
-                        "message": _truncate(str(c0err.get("message") or ""), 250),
-                    }
-                    meta = c0err.get("metadata")
-                    if meta is not None:
-                        summary["choice0_error_meta_preview"] = _truncate(str(meta), 400)
-
-
-            summary["choice0_keys"] = list(c0.keys())[:25]
-            summary["raw_content_type"] = type(raw_content).__name__
-
-            # preview del texto parseado (sin romper si falla)
-            try:
-                parsed = extract_text_content(data)
-                summary["parsed_len"] = len(parsed or "")
-                summary["parsed_preview"] = _truncate(parsed or "", 250)
-            except Exception as e:
-                summary["parsed_error"] = str(e)[:200]
-
-    # Si viene error embebido
-    err = data.get("error")
-    if isinstance(err, dict):
-        summary["error"] = {
-            "code": err.get("code"),
-            "message": _truncate(str(err.get("message") or ""), 250),
-        }
-
-    return summary
 
 
 def extract_used_model(data: dict, fallback: str = "unknown") -> str:
@@ -1308,7 +1166,7 @@ async def _openrouter_has_available_keys() -> bool:
     return False
 
 
-async def _call_provider(payload: Dict[str, Any], request: Request, provider: str) -> Dict[str, Any]:
+async def _call_provider(payload: Dict[str, Any], provider: str) -> Dict[str, Any]:
     """Call the appropriate provider based on provider name."""
     global _deepseek_last_idx
     if provider == "deepseek":
@@ -1331,61 +1189,46 @@ async def _call_provider(payload: Dict[str, Any], request: Request, provider: st
             "model": model,
             "messages": payload.get("messages") or [],
             "stream": False,
+            "max_tokens": AI_MAX_TOKENS,
         }
         if isinstance(payload.get("user"), str) and payload["user"].strip():
             deepseek_payload["user"] = payload["user"].strip()
 
-        # Round-robin key selection (same pattern as OpenRouter)
-        now_epoch = time.time()
-        n = len(_deepseek_keys)
-        async with _deepseek_init_lock:  # reuse lock for simplicity
-            start = _deepseek_last_idx % n
-            for i in range(n):
-                k = _deepseek_keys[(start + i) % n]
-                st = _deepseek_key_state.get(k, {})
-                cooldown_until = float(st.get("cooldown_until", 0.0) or 0.0)
-                disabled_until = float(st.get("disabled_until", 0.0) or 0.0)
-                if now_epoch >= cooldown_until and now_epoch >= disabled_until:
-                    _deepseek_last_idx = (start + i + 1) % n
-                    api_key = k
-                    break
-            else:
-                api_key = None
-        
-        if not api_key:
-            raise _ai_error(429, AI_BUSY, 8.0)
+        # Round-robin key selection
+        api_key = _deepseek_keys[_deepseek_last_idx % len(_deepseek_keys)]
+        _deepseek_last_idx += 1
 
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
         }
-        logger.info("[deepseek][SEND] model=%s key=%s messages=%d chars=%d", model, _mask_key(api_key),
+        logger.info("[deepseek][SEND] model=%s key=%s messages=%d chars=%d", model, _key_rank(_deepseek_keys, api_key),
                     len(deepseek_payload["messages"]), _messages_size(deepseek_payload))
 
         t0 = time.time()
         try:
             resp = await _deepseek_client.post(DEEPSEEK_URL, json=deepseek_payload, headers=headers)
         except httpx.TimeoutException as e:
-            logger.exception("[deepseek][RECV] TIMEOUT key=%s err=%s", _mask_key(api_key), str(e))
+            logger.error("[deepseek][RECV] TIMEOUT key=%s err=%s", _key_rank(_deepseek_keys, api_key), _exception_for_log(e))
             raise _ai_error(504, AI_TIMEOUT)
         except httpx.RequestError as e:
-            logger.exception("[deepseek][RECV] NETWORK_ERROR key=%s err=%s", _mask_key(api_key), str(e))
+            logger.error("[deepseek][RECV] NETWORK_ERROR key=%s err=%s", _key_rank(_deepseek_keys, api_key), _exception_for_log(e))
             raise _ai_error(502, AI_UNREACHABLE)
 
         logger.info("[deepseek][RECV] status=%s elapsed=%.3fs model=%s key=%s retry-after=%s bytes=%d",
-                    resp.status_code, time.time() - t0, model, _mask_key(api_key),
+                    resp.status_code, time.time() - t0, model, _key_rank(_deepseek_keys, api_key),
                     resp.headers.get("retry-after"), len(resp.content))
 
         body = safe_json(resp)
 
         if resp.status_code != 200:
-            logger.warning("[deepseek] error status=%s model=%s %s", resp.status_code, model, _provider_error_for_log(body))
+            logger.warning("[deepseek] error status=%s model=%s %s", resp.status_code, model, _provider_error_for_log(body, resp.status_code))
             if resp.status_code == 429:
                 raise _ai_error(429, AI_BUSY, _retry_after_seconds(resp) or 8.0)
             raise _ai_error(502, AI_FAILED)
         return body
     else:
-        return await call_openrouter_best_effort(payload, request)
+        return await call_openrouter_best_effort(payload)
 
 
 @router.post("/chat", response_model=AIChatResult)
@@ -1393,6 +1236,10 @@ async def chat(request: Request, req: AIChatRequest):
     model = req.primaryModelId
     if not _is_allowed_model(model):
         raise _ai_error(400, "This AI model is not available")
+    size = _messages_bytes(req.messages)
+    if size > AI_MAX_MESSAGE_BYTES:
+        logger.warning("[ai] request too large: model=%s bytes=%d", model, size)
+        raise _ai_error(413, AI_TOO_LARGE)
 
     user_obj = getattr(getattr(request, "state", None), "user", None)
     stable_user = str(user_obj.id) if user_obj and getattr(user_obj, "id", None) else None
@@ -1414,7 +1261,15 @@ async def chat(request: Request, req: AIChatRequest):
     if provider == "openrouter" and not await _openrouter_has_available_keys():
         raise _ai_error(503, AI_NO_PROVIDER)
 
-    data = await _call_provider(payload, request, provider)
+    try:
+        data = await asyncio.wait_for(_call_provider(payload, provider), AI_CALL_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning("[ai] no answer in %.0f s: model=%s", AI_CALL_SECONDS, model)
+        raise _ai_error(504, AI_TIMEOUT)
+
+    if _is_cut(data):
+        logger.warning("[ai] answer cut at the token limit: model=%s", model)
+        raise _ai_error(502, AI_CUT)
 
     content = extract_text_content(data)
     used_model = extract_used_model(data, fallback=model)
