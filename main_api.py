@@ -358,10 +358,11 @@ def _count_account_call(account: str) -> None:
 
 
 # One call, its wait for a place included. The proxy in front of the service
-# gives up at 60 s: past it, nobody reads the answer. The read timeout of httpx
+# gives up at 270 s on /api/ai/ (nginx, variamos_server), and the editor at
+# 300 s: past them, nobody reads the answer. The read timeout of httpx
 # is not enough: DeepSeek sends empty lines while it works, and each one starts
-# that timeout again. If the proxy waits longer one day, raise this too.
-AI_CALL_SECONDS = 55.0
+# that timeout again. Change the three together.
+AI_CALL_SECONDS = 240.0
 # A free call that would wait longer for its place is refused at once.
 AI_MAX_QUEUE_SECONDS = 10.0
 # The tokens of an answer, reasoning included, for the paid models. A large

@@ -177,8 +177,12 @@ def test_a_call_ends_at_its_deadline_and_leaves_the_key_usable(main_api, relay, 
     assert fast.status_code == 200
 
 
+# proxy_read_timeout of /vms_projects/api/ai/ in nginx.conf of variamos_server.
+_PROXY_SECONDS = 270
+
+
 def test_the_deadline_comes_before_the_one_of_the_proxy(main_api):
-    assert main_api.AI_MAX_QUEUE_SECONDS < main_api.AI_CALL_SECONDS < 60
+    assert main_api.AI_MAX_QUEUE_SECONDS < main_api.AI_CALL_SECONDS < _PROXY_SECONDS
 
 
 @pytest.mark.parametrize("answer", [
