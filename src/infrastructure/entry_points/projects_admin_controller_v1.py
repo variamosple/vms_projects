@@ -9,6 +9,7 @@ import uuid
 
 from src.db_connector import get_db
 from src.model.modelDB import Project
+from src.utils.project_version import db_dialect_name, next_project_date
 
 class ProjectDTO(BaseModel):
     id: Optional[str] = None
@@ -46,7 +47,7 @@ def create_project(request: Request, project: ProjectDTO, db: Session = Depends(
         source=project.source,
         owner_id=owner_id,
         project=project.project or {},
-        date=datetime.utcnow()
+        date=next_project_date(None, db_dialect_name(db))
     )
     db.add(dbProject)
     
@@ -140,7 +141,7 @@ def get_projects(
 def update_project(project_id: str, project: ProjectDTO, db: Session = Depends(get_db)):
     dbProject = db.query(Project).filter(Project.id == project_id).first()
 
-    if not project:
+    if not dbProject:
         return ResponseModel( transactionId="ProjectsAdminUpdate", errorCode=404, message="Project not found")
 
     dbProject.name = project.name
@@ -148,6 +149,7 @@ def update_project(project_id: str, project: ProjectDTO, db: Session = Depends(g
     dbProject.author = project.author
     dbProject.description = project.description
     dbProject.source = project.source
+    dbProject.date = next_project_date(dbProject.date, db_dialect_name(db))
 
     db.commit()
     db.refresh(dbProject)
