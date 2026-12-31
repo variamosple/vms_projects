@@ -10,6 +10,13 @@ from datetime import datetime, timedelta
 from .modelDB import Model, User, Project, user_project_association, ProjectHistory, ProjectAnnotation, ProjectConflict, ProjectConflictChange, ProjectConflictVote, ModelConfiguration
 from fastapi.responses import JSONResponse
 from ..utils.configurationManager import manage_configurations
+from ..utils.project_version import (
+    db_dialect_name,
+    format_project_date,
+    next_project_date,
+    normalize_utc,
+    parse_expected_date,
+)
 from copy import deepcopy
 from collections import defaultdict
 from collections import Counter
@@ -361,7 +368,7 @@ class ProjectDao:
             "description": project.description,
             "source": project.source,
             "author": project.author,
-            "date": project.date,
+            "date": format_project_date(project.date),
             "configuration": self._rebuild_configurations(all_configurations),
             "is_collaborative": project.is_collaborative,
             "role": role,
@@ -467,6 +474,7 @@ class ProjectDao:
             project_dict.get("project")
         )
 
+        created_date = next_project_date(None, db_dialect_name(self.db))
         project = Project(
             id=str(uuid4()),
             owner_id=user_id,
@@ -474,7 +482,7 @@ class ProjectDao:
             description=project_dict.get("description"),
             author=project_dict.get("author"),
             source=project_dict.get("source"),
-            date=datetime.now(),
+            date=created_date,
             project=project_json,
             template=is_template_flag,
             is_collaborative=is_collab,
@@ -494,9 +502,27 @@ class ProjectDao:
         self.db.commit()
         print("proyecto creado")
 
-        content = { "transactionId": "1", "message": "Project created successfully", "data": { "id": project.id } }
+        content = {
+            "transactionId": "1",
+            "message": "Project created successfully",
+            "data": {
+                "id": project.id,
+                "date": format_project_date(created_date),
+            },
+        }
         self.db.close()
         return JSONResponse(content=content, status_code=200)
+
+    @staticmethod
+    def _conflict_exception(current_date) -> HTTPException:
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "PROJECT_CONFLICT",
+                "message": "The project was modified on the server since you last loaded or saved it.",
+                "current_date": format_project_date(current_date),
+            },
+        )
 
     def update_project(self, project_dict: dict, user_id: str):
         user = self.db.query(User).filter(User.id == user_id).first()
@@ -505,7 +531,33 @@ class ProjectDao:
             raise Exception("El usuario no existe")
 
         project_id = project_dict.get("id")
-        self._require_member(project_id, user_id, writer=True)
+        project = self._require_member(project_id, user_id, writer=True)
+
+        # Opt-in optimistic concurrency check: older clients that omit
+        # expected_date keep the last-write-wins behavior, while aware clients
+        # pass the last server date they loaded or saved.
+        raw_expected_date = project_dict.get("expected_date")
+        expected_utc = None
+        if raw_expected_date is not None:
+            try:
+                expected_utc = parse_expected_date(raw_expected_date)
+            except ValueError:
+                self.db.close()
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid expected_date format",
+                )
+
+        current_db_date = project.date
+        if expected_utc is not None:
+            current_utc = (
+                normalize_utc(current_db_date)
+                if current_db_date is not None
+                else None
+            )
+            if current_utc != expected_utc:
+                self.db.close()
+                raise self._conflict_exception(current_db_date)
 
         # Only the fields sent by the client are written: a missing key keeps
         # the stored value instead of becoming NULL.
@@ -519,11 +571,29 @@ class ProjectDao:
             values["project"], extracted_models = self._extract_models(
                 project_dict["project"]
             )
-        values["date"] = datetime.now()
+        new_date = next_project_date(current_db_date, db_dialect_name(self.db))
+        values["date"] = new_date
 
-        updated = self.db.query(Project).filter(Project.id == project_id).update(values)
+        # Compare-and-swap at the database level so two simultaneous saves with
+        # the same expected_date cannot both overwrite the row or its models.
+        query = self.db.query(Project).filter(
+            Project.id == project_id,
+            Project.is_deleted.isnot(True),
+        )
+        if expected_utc is not None:
+            query = query.filter(Project.date == current_db_date)
+
+        updated = query.update(values, synchronize_session=False)
         if updated == 0:
             self.db.rollback()
+            if expected_utc is not None:
+                latest = self.db.query(Project).filter(Project.id == project_id).first()
+                if not latest or latest.is_deleted:
+                    self.db.close()
+                    raise HTTPException(status_code=404, detail="Project not found")
+                latest_date = latest.date
+                self.db.close()
+                raise self._conflict_exception(latest_date)
             self.db.close()
             raise HTTPException(status_code=404, detail="Project not found")
 
@@ -531,16 +601,30 @@ class ProjectDao:
             self._sync_models(project_id, extracted_models)
         self.db.commit()
 
-        content = { "transactionId": "1", "message": "Project updated successfully", "data": {"id": project_id} }
+        content = {
+            "transactionId": "1",
+            "message": "Project updated successfully",
+            "data": {
+                "id": project_id,
+                "date": format_project_date(new_date),
+            },
+        }
         self.db.close()
         return JSONResponse(content=content, status_code=200)
 
     def update_project_name(self, project_dict: dict, user_id: str):
         project = self._require_member(project_dict.get("id"), user_id, writer=True)
         project.name = project_dict.get("name")
+        new_date = next_project_date(project.date, db_dialect_name(self.db))
+        project.date = new_date
         self.db.commit()
+        project_id = project.id
         self.db.close()
-        content = {"transactionId": "1", "message": "Project name updated successfully"}
+        content = {
+            "transactionId": "1",
+            "message": "Project name updated successfully",
+            "data": {"id": project_id, "date": format_project_date(new_date)},
+        }
         return JSONResponse(content=content, status_code=200)
 
     def add_configuration(self, project_id: str, project_json: dict, id_feature_model, config_name: str, user_id: str):
