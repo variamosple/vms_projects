@@ -368,6 +368,7 @@ def test_two_concurrent_http_saves_with_same_expected_date_produce_one_200_and_o
             session.close()
 
     main_api.app.dependency_overrides[main_api.is_authenticated] = signed_in
+    main_api.app.dependency_overrides[main_api.is_named_account] = signed_in
     main_api.app.dependency_overrides[main_api.get_db] = request_session
     try:
         t0 = _get_project(TestClient(main_api.app), USER_ID, project_id).json()["data"]["project"]["date"]

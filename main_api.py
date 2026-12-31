@@ -11,7 +11,7 @@ from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from src.utils.arbol import generate_json, parse_uvl_content
 from src.utils.sxfm_uvl import sxfm_to_uvl
-from variamos_security import (load_keys, is_authenticated, has_roles, has_permissions, SessionUser, VariamosSecurityException, variamos_security_exception_handler)
+from variamos_security import (load_keys, is_authenticated, is_named_account, has_roles, has_permissions, SessionUser, VariamosSecurityException, variamos_security_exception_handler)
 from src.utils.conflictJob import run_conflict_auto_resolve_loop
 
 import uuid
@@ -744,7 +744,7 @@ async def obtener_usuario(request: Request):
         raise HTTPException(status_code=404, detail="User not found")
     return {"data": {"user": user}}
 
-@app.post("/saveProject", dependencies=[Depends(is_authenticated)])
+@app.post("/saveProject", dependencies=[Depends(is_named_account)])
 async def guardar_modelo(request: Request, project_dict: dict, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     template=False
@@ -799,7 +799,7 @@ async def obtener_modelo(request: Request, project_id: str, db: Session = Depend
     return project_DAO.get_by_id(user.id, project_id, is_admin(user))
 
 
-@app.post("/shareProject", dependencies=[Depends(is_authenticated)])
+@app.post("/shareProject", dependencies=[Depends(is_named_account)])
 async def compartir_modelo(request: Request, data: ShareProjectInput, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     return project_DAO.share_project(
@@ -812,19 +812,19 @@ async def obtener_usuarios_proyecto(request: Request, project_id: str, db: Sessi
     user_id = request.state.user.id
     return project_DAO.get_users(project_id, user_id)
 
-@app.delete("/removeCollaborator", dependencies=[Depends(is_authenticated)])
+@app.delete("/removeCollaborator", dependencies=[Depends(is_named_account)])
 async def delete_collaborator_endpoint(request: Request, project_id: str, collaborator_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     user_id = request.state.user.id
     return project_DAO.delete_collaborator(project_id, user_id, collaborator_id)
 
-@app.post("/changeUserRole", dependencies=[Depends(is_authenticated)])
+@app.post("/changeUserRole", dependencies=[Depends(is_named_account)])
 async def cambiar_rol_usuario(request: Request, data: ChangeUserRoleInput, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     user_id = request.state.user.id
     return project_DAO.change_user_role(data.project_id, user_id, data.collaborator_id, data.role)
 
-@app.post("/changeProjectCollaborative", dependencies=[Depends(is_authenticated)])
+@app.post("/changeProjectCollaborative", dependencies=[Depends(is_named_account)])
 async def cambiar_colaborativo(request: Request, data: ChangeCollaboratorInput, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     user_id = request.state.user.id
@@ -836,7 +836,7 @@ async def obtener_rol_usuario(request: Request, project_id: str, db: Session = D
     user_id = request.state.user.id
     return project_DAO.get_user_role(project_id, user_id)
 
-@app.get("/findUser", dependencies=[Depends(is_authenticated)])
+@app.get("/findUser", dependencies=[Depends(is_named_account)])
 async def buscar_usuario_email(user_mail: str, db: Session = Depends(get_db)):
     user_DAO = UserDao(db)
     # The identifier and the name only: the caller already knows the address
@@ -850,17 +850,17 @@ async def buscar_usuario_email(user_mail: str, db: Session = Depends(get_db)):
 async def obtener_permisos(project_id: str, db: Session = Depends(get_db)):
     return None
 
-@app.put("/updateProjectName", dependencies=[Depends(is_authenticated)])
+@app.put("/updateProjectName", dependencies=[Depends(is_named_account)])
 async def update_project_name_endpoint(request: Request, project_dict: dict, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     return project_DAO.update_project_name(project_dict, request.state.user.id)
 
-@app.delete("/deleteProject", dependencies=[Depends(is_authenticated)])
+@app.delete("/deleteProject", dependencies=[Depends(is_named_account)])
 async def delete_project_endpoint(request: Request, project_dict: dict, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     return project_DAO.delete_project(project_dict, request.state.user.id)
 
-@app.post("/addConfiguration", dependencies=[Depends(is_authenticated)])
+@app.post("/addConfiguration", dependencies=[Depends(is_named_account)])
 def add_configuration(request: Request, project_id: str, config_input: ConfigurationInput, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     try:
@@ -873,7 +873,7 @@ def add_configuration(request: Request, project_id: str, config_input: Configura
         logger.exception("addConfiguration failed for project %s", project_id)
         raise HTTPException(status_code=500, detail="The configuration could not be saved")
 
-@app.delete("/deleteConfiguration", dependencies=[Depends(is_authenticated)])
+@app.delete("/deleteConfiguration", dependencies=[Depends(is_named_account)])
 def delete_configuration(request: Request, project_id: str, model_id : str, configuration_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     try:
@@ -907,7 +907,7 @@ def apply_configuration(request: Request, project_id : str, config_input: Config
     user = request.state.user
     return project_DAO.apply_configuration(project_id, config_input.id_feature_model, config_input.id, user.id, is_admin(user))
 
-@app.post("/projectHistory", dependencies=[Depends(is_authenticated)])
+@app.post("/projectHistory", dependencies=[Depends(is_named_account)])
 async def register_history_event(request: Request, history_data: dict, db: Session = Depends(get_db)):
     user_id = request.state.user.id
     project_DAO = ProjectDao(db)
@@ -919,7 +919,7 @@ async def get_project_history(project_id: str, request: Request, db: Session = D
     project_DAO = ProjectDao(db)
     return project_DAO.get_history(project_id, user_id)
 
-@app.post("/projectAnnotation", dependencies=[Depends(is_authenticated)])
+@app.post("/projectAnnotation", dependencies=[Depends(is_named_account)])
 async def create_annotation(request: Request,annotation_data: dict,db: Session = Depends(get_db)):
     user_id = request.state.user.id
     project_DAO = ProjectDao(db)
@@ -931,27 +931,27 @@ async def get_annotations(request: Request, model_id: str, db: Session = Depends
     user = request.state.user
     return project_DAO.get_annotations(model_id, user.id, is_admin(user))
 
-@app.delete("/projectAnnotation", dependencies=[Depends(is_authenticated)])
+@app.delete("/projectAnnotation", dependencies=[Depends(is_named_account)])
 async def delete_annotation(request: Request, annotation_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     return project_DAO.delete_annotation(annotation_id, request.state.user.id)
 
-@app.put("/projectAnnotation/resolve", dependencies=[Depends(is_authenticated)])
+@app.put("/projectAnnotation/resolve", dependencies=[Depends(is_named_account)])
 async def resolve_annotation(request: Request, annotation_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     return project_DAO.resolve_annotation(annotation_id, request.state.user.id)
 
-@app.put("/projectAnnotation/unresolve", dependencies=[Depends(is_authenticated)])
+@app.put("/projectAnnotation/unresolve", dependencies=[Depends(is_named_account)])
 async def unresolve_annotation(request: Request, annotation_id: str, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     return project_DAO.unresolve_annotation(annotation_id, request.state.user.id)
 
-@app.put("/projectAnnotation", dependencies=[Depends(is_authenticated)])
+@app.put("/projectAnnotation", dependencies=[Depends(is_named_account)])
 async def update_annotation(request: Request, annotation_id: str, annotation_data: dict, db: Session = Depends(get_db)):
     project_DAO = ProjectDao(db)
     return project_DAO.update_annotation(annotation_id, annotation_data, request.state.user.id)
 
-@app.post("/projectConflict", dependencies=[Depends(is_authenticated)])
+@app.post("/projectConflict", dependencies=[Depends(is_named_account)])
 async def create_conflict(request: Request, conflict_data: dict, db: Session = Depends(get_db)):
     user_id = request.state.user.id
     project_DAO = ProjectDao(db)
@@ -963,19 +963,19 @@ async def get_conflicts(request: Request, project_id: str, model_id: str = None,
     project_DAO = ProjectDao(db)
     return project_DAO.get_conflicts(project_id, user_id, model_id)
 
-@app.post("/projectConflict/change", dependencies=[Depends(is_authenticated)])
+@app.post("/projectConflict/change", dependencies=[Depends(is_named_account)])
 async def add_conflict_change(request: Request, conflict_id: str, change_data: dict, db: Session = Depends(get_db)):
     user_id = request.state.user.id
     project_DAO = ProjectDao(db)
     return project_DAO.add_conflict_change(conflict_id, user_id, change_data.get("proposedValue"), change_data.get("operation"))
 
-@app.post("/projectConflict/vote", dependencies=[Depends(is_authenticated)])
+@app.post("/projectConflict/vote", dependencies=[Depends(is_named_account)])
 async def vote_conflict(request: Request, conflict_id: str, field_name: str, change_id: str, db: Session = Depends(get_db)):
     user_id = request.state.user.id
     project_DAO = ProjectDao(db)
     return project_DAO.vote_conflict(conflict_id, user_id, field_name, change_id)
 
-@app.put("/projectConflict/resolve", dependencies=[Depends(is_authenticated)])
+@app.put("/projectConflict/resolve", dependencies=[Depends(is_named_account)])
 async def resolve_conflict(request: Request, conflict_id: str, db: Session = Depends(get_db)):
     user_id = request.state.user.id
     project_DAO = ProjectDao(db)

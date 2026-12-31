@@ -9,4 +9,4 @@ uvicorn
 httpx[http2]
 docker
 pytest
-variamos-security==0.2.0
+variamos-security==0.3.0
