@@ -66,6 +66,7 @@ def client(main_api, db):
             session.close()
 
     main_api.app.dependency_overrides[main_api.is_authenticated] = signed_in
+    main_api.app.dependency_overrides[main_api.is_named_account] = signed_in
     main_api.app.dependency_overrides[main_api.get_db] = request_session
     try:
         yield TestClient(main_api.app)

@@ -34,8 +34,10 @@ def client(main_api):
         return request.state.user
 
     main_api.app.dependency_overrides[main_api.is_authenticated] = session
+    main_api.app.dependency_overrides[main_api.is_named_account] = session
     yield TestClient(main_api.app, raise_server_exceptions=False)
     main_api.app.dependency_overrides.pop(main_api.is_authenticated, None)
+    main_api.app.dependency_overrides.pop(main_api.is_named_account, None)
 
 
 def _assert_hidden(response, caplog, detail):
